@@ -28,11 +28,11 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Aspire.Hosting.AppHost" Version="8.2.1" />
+        <PackageReference Include="Aspire.Hosting.AppHost" Version="13.6.5" />
         <PackageReference Include="Aspire.Hosting.SqlServer" Version="8.2.1" />
         <PackageReference Include="Aspire.Hosting.NodeJs" Version="8.2.1" />
         <PackageReference Include="Aspire.Hosting.Redis" Version="8.2.1" />
-        <PackageReference Include="System.Text.Json" Version="8.0.5" />
+        <PackageReference Include="System.Text.Json" Version="10.0.14" />
     </ItemGroup>
 
     <!-- Analyzers-->

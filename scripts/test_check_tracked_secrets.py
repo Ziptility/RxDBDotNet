@@ -169,14 +169,14 @@ class TrackedSecretsScannerTests(unittest.TestCase):
             )
             self.assertEqual(result.stdout.strip(), f"{expected_rule} {expected_path or filename}")
             self.assertEqual(result.stderr, "")
-            secret_probe = (
+            expected_hidden = (
                 forbidden_output
                 if forbidden_output is not None
                 else (payload if isinstance(payload, str) else "")
             )
-            if secret_probe:
-                self.assertNotIn(secret_probe, result.stdout)
-                self.assertNotIn(secret_probe, result.stderr)
+            if expected_hidden:
+                self.assertNotIn(expected_hidden, result.stdout)
+                self.assertNotIn(expected_hidden, result.stderr)
         finally:
             self._git("rm", "--quiet", "--force", filename)
 
@@ -186,56 +186,56 @@ class TrackedSecretsScannerTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "No tracked secret patterns found.")
 
     def test_detects_all_secret_classes_without_disclosure(self) -> None:
-        google_key = "AIza" + ("A" * 35)
-        self._assert_finding("google.txt", "google-api-key", google_key)
+        google_sample = "AIza" + ("A" * 35)
+        self._assert_finding("google.txt", "google-api-key", google_sample)
 
-        aws_key_id = "AKIA" + ("B" * 16)
-        self._assert_finding("aws-id.txt", "aws-access-key-id", aws_key_id)
+        aws_id_sample = "AKIA" + ("B" * 16)
+        self._assert_finding("aws-id.txt", "aws-access-key-id", aws_id_sample)
 
-        aws_temp_id = "ASIA" + ("B" * 16)
-        self._assert_finding("aws-temp-id.txt", "aws-access-key-id", aws_temp_id)
+        aws_temp_sample = "ASIA" + ("B" * 16)
+        self._assert_finding("aws-temp-id.txt", "aws-access-key-id", aws_temp_sample)
 
-        aws_secret = "C" * 39 + "+"
-        for name, assignment in (
-            ("aws-secret.env", f"AWS_SECRET_ACCESS_KEY={aws_secret}"),
-            ("aws-prefixed.env", f"PROD_AWS_SECRET_ACCESS_KEY={aws_secret}"),
-            ("tf-aws.env", f"TF_VAR_aws_secret_access_key={aws_secret}"),
-            ("my-secret.env", f"MY_SecretAccessKey={aws_secret}"),
-            ("indexed-secret.env", f"SecretAccessKey_1={aws_secret}"),
+        aws_value_sample = "C" * 39 + "+"
+        for name, case_text in (
+            ("aws-secret.env", f"AWS_SECRET_ACCESS_KEY={aws_value_sample}"),
+            ("aws-prefixed.env", f"PROD_AWS_SECRET_ACCESS_KEY={aws_value_sample}"),
+            ("tf-aws.env", f"TF_VAR_aws_secret_access_key={aws_value_sample}"),
+            ("my-secret.env", f"MY_SecretAccessKey={aws_value_sample}"),
+            ("indexed-secret.env", f"SecretAccessKey_1={aws_value_sample}"),
         ):
             self._assert_finding(
                 name,
                 "aws-secret-key-assignment",
-                assignment,
-                forbidden_output=aws_secret,
+                case_text,
+                forbidden_output=aws_value_sample,
             )
 
-        gh_token = "ghp_" + ("D" * 36)
-        self._assert_finding("github.txt", "github-token", gh_token)
-        gh_pat = "github_pat_" + ("D" * 42)
+        gh_sample_a = "ghp_" + ("D" * 36)
+        self._assert_finding("github.txt", "github-token", gh_sample_a)
+        gh_sample_b = "github_pat_" + ("D" * 42)
         self._assert_finding(
             "github-pat.txt",
             "github-token",
-            f"token_{gh_pat}",
-            forbidden_output=gh_pat,
+            f"token_{gh_sample_b}",
+            forbidden_output=gh_sample_b,
         )
 
-        slack_bot = "xoxb-" + ("1" * 12) + "-" + ("2" * 13) + "-" + ("E" * 24)
-        self._assert_finding("slack-bot.txt", "slack-token", slack_bot)
+        slack_sample_a = "xoxb-" + ("1" * 12) + "-" + ("2" * 13) + "-" + ("E" * 24)
+        self._assert_finding("slack-bot.txt", "slack-token", slack_sample_a)
         self._assert_finding(
             "slack-prefixed.txt",
             "slack-token",
-            f"bot_{slack_bot}",
-            forbidden_output=slack_bot,
+            f"bot_{slack_sample_a}",
+            forbidden_output=slack_sample_a,
         )
 
-        slack_user = "xoxp-" + ("1" * 12) + "-" + ("F" * 24)
-        self._assert_finding("slack-user.txt", "slack-token", slack_user)
+        slack_sample_b = "xoxp-" + ("1" * 12) + "-" + ("F" * 24)
+        self._assert_finding("slack-user.txt", "slack-token", slack_sample_b)
 
-        slack_app = "xapp-1-" + ("A" * 11) + "-" + ("3" * 13) + "-" + ("G" * 24)
-        self._assert_finding("slack-app.txt", "slack-token", slack_app)
+        slack_sample_c = "xapp-1-" + ("A" * 11) + "-" + ("3" * 13) + "-" + ("G" * 24)
+        self._assert_finding("slack-app.txt", "slack-token", slack_sample_c)
 
-        slack_webhook = (
+        slack_url_sample = (
             "https://hooks."
             + "slack.com/services/"
             + "T"
@@ -246,217 +246,217 @@ class TrackedSecretsScannerTests(unittest.TestCase):
             + "/"
             + ("H" * 24)
         )
-        self._assert_finding("slack-webhook.txt", "slack-webhook-url", slack_webhook)
+        self._assert_finding("slack-webhook.txt", "slack-webhook-url", slack_url_sample)
 
-        basic_value = base64.b64encode(b"service-user:synthetic-pass").decode("ascii")
+        encoded_sample = base64.b64encode(b"service-user:synthetic-pass").decode("ascii")
         self._assert_finding(
             "basic-auth.json",
             "basic-auth-credential",
-            '{"Authorization": "Ba' + "sic " + basic_value + '"}',
-            forbidden_output=basic_value,
+            '{"Authorization": "Ba' + "sic " + encoded_sample + '"}',
+            forbidden_output=encoded_sample,
         )
         self._assert_finding(
             "http-auth.env",
             "basic-auth-credential",
-            "HTTP_AUTHORIZATION=Ba" + "sic " + basic_value,
-            forbidden_output=basic_value,
+            "HTTP_AUTHORIZATION=Ba" + "sic " + encoded_sample,
+            forbidden_output=encoded_sample,
         )
 
-        single_pad_basic = base64.b64encode(b"ops:secret!").decode("ascii")
-        single_user_basic = base64.b64encode(b"tok1:").decode("ascii")
-        single_pass_basic = base64.b64encode(b":pass").decode("ascii")
-        short_pair_basic = base64.b64encode(b"ab:cd").decode("ascii")
-        for name, basic_payload, secret_probe in (
+        encoded_pad_sample = base64.b64encode(b"ops:secret!").decode("ascii")
+        encoded_left_sample = base64.b64encode(b"tok1:").decode("ascii")
+        encoded_right_sample = base64.b64encode(b":pass").decode("ascii")
+        encoded_short_sample = base64.b64encode(b"ab:cd").decode("ascii")
+        for name, case_payload, forbidden_text in (
             (
                 "basic-after-prose.txt",
-                f"Authorization: Basic auth, Authorization: Basic {single_pad_basic}",
-                single_pad_basic,
+                f"Authorization: Basic auth, Authorization: Basic {encoded_pad_sample}",
+                encoded_pad_sample,
             ),
             (
                 "basic-comment-newline.txt",
-                f"# Authorization: Basic\nAuthorization: Basic {basic_value}",
-                basic_value,
+                f"# Authorization: Basic\nAuthorization: Basic {encoded_sample}",
+                encoded_sample,
             ),
             (
                 "basic-env-newline.env",
-                f"HTTP_AUTHORIZATION=Basic\nAUTHORIZATION=Basic {basic_value}",
-                basic_value,
+                f"HTTP_AUTHORIZATION=Basic\nAUTHORIZATION=Basic {encoded_sample}",
+                encoded_sample,
             ),
             (
                 "basic-repeated-line.txt",
-                f"Authorization: Basic Authorization: Basic {basic_value}",
-                basic_value,
+                f"Authorization: Basic Authorization: Basic {encoded_sample}",
+                encoded_sample,
             ),
             (
                 "basic-user-only.txt",
-                f"Authorization: Basic {single_user_basic}",
-                single_user_basic,
+                f"Authorization: Basic {encoded_left_sample}",
+                encoded_left_sample,
             ),
             (
                 "basic-pass-only.txt",
-                f"Authorization: Basic {single_pass_basic}",
-                single_pass_basic,
+                f"Authorization: Basic {encoded_right_sample}",
+                encoded_right_sample,
             ),
             (
                 "basic-short-pair.txt",
-                f"Authorization: Basic {short_pair_basic}",
-                short_pair_basic,
+                f"Authorization: Basic {encoded_short_sample}",
+                encoded_short_sample,
             ),
         ):
             self._assert_finding(
                 name,
                 "basic-auth-credential",
-                basic_payload,
-                forbidden_output=secret_probe,
+                case_payload,
+                forbidden_output=forbidden_text,
             )
 
-        nuget_key = "ClearText" + "Password"
-        nuget_value = "E" * 24
-        for name, nuget_payload, secret_probe in (
+        nuget_attr_name = "ClearText" + "Password"
+        nuget_attr_value = "E" * 24
+        for name, case_payload, forbidden_text in (
             (
                 "nuget.xml",
-                f'<add key="{nuget_key}" value="{nuget_value}" />',
-                nuget_value,
+                f'<add key="{nuget_attr_name}" value="{nuget_attr_value}" />',
+                nuget_attr_value,
             ),
             (
                 "nuget-gt-key-first.xml",
-                f'<add key="{nuget_key}" value="secret>123" />',
+                f'<add key="{nuget_attr_name}" value="secret>123" />',
                 "secret>123",
             ),
             (
                 "nuget-gt-value-first.xml",
-                f'<add value="secret>123" key="{nuget_key}" />',
+                f'<add value="secret>123" key="{nuget_attr_name}" />',
                 "secret>123",
             ),
             (
                 "nuget-leading-single-quote.xml",
-                f'<add key="{nuget_key}" value="\'secret123" />',
+                f'<add key="{nuget_attr_name}" value="\'secret123" />',
                 "secret123",
             ),
             (
                 "nuget-leading-double-quote.xml",
-                f"<add key='{nuget_key}' value='\"secret123' />",
+                f"<add key='{nuget_attr_name}' value='\"secret123' />",
                 "secret123",
             ),
             (
                 "nuget-redacted-prefix-alt-quote.xml",
-                f'<add key="{nuget_key}" value="redacted\'secret123" />',
+                f'<add key="{nuget_attr_name}" value="redacted\'secret123" />',
                 "secret123",
             ),
             (
                 "nuget-var-prefix-alt-quote.xml",
-                f'<add key="{nuget_key}" value="%VAR%\'secret123" />',
+                f'<add key="{nuget_attr_name}" value="%VAR%\'secret123" />',
                 "secret123",
             ),
             (
                 "nuget-single-quoted-redacted-prefix.xml",
-                f"<add key='{nuget_key}' value='redacted\"secret123' />",
+                f"<add key='{nuget_attr_name}' value='redacted\"secret123' />",
                 "secret123",
             ),
             (
                 "nuget-single-quoted-var-prefix.xml",
-                f"<add key='{nuget_key}' value='%VAR%\"secret123' />",
+                f"<add key='{nuget_attr_name}' value='%VAR%\"secret123' />",
                 "secret123",
             ),
             (
                 "nuget-trailing-backslash.xml",
-                f'<add key="{nuget_key}" value="secret123\\" />',
+                f'<add key="{nuget_attr_name}" value="secret123\\" />',
                 "secret123",
             ),
             (
                 "nuget-escaped-json.json",
-                f'{{"xml": "<add key=\\"{nuget_key}\\" value=\\"secret>123\\" />"}}',
+                f'{{"xml": "<add key=\\"{nuget_attr_name}\\" value=\\"secret>123\\" />"}}',
                 "secret>123",
             ),
             (
                 "nuget-escaped-single-quote.py",
-                f"xml = '<add key=\\'{nuget_key}\\' value=\\'\"secret123\\' />'",
+                f"xml = '<add key=\\'{nuget_attr_name}\\' value=\\'\"secret123\\' />'",
                 "secret123",
             ),
             (
                 "nuget-multiline-extra-attr.xml",
-                f'<add note="a>b"\n  key="{nuget_key}"\n  value="secret123"\n/>',
+                f'<add note="a>b"\n  key="{nuget_attr_name}"\n  value="secret123"\n/>',
                 "secret123",
             ),
             (
                 "nuget-nested-in-attr.xml",
-                f'<add note=\'<add key="{nuget_key}" value="realSecret123" />\' />',
+                f'<add note=\'<add key="{nuget_attr_name}" value="realSecret123" />\' />',
                 "realSecret123",
             ),
         ):
             self._assert_finding(
                 name,
                 "nuget-cleartext-password",
-                nuget_payload,
-                forbidden_output=secret_probe,
+                case_payload,
+                forbidden_output=forbidden_text,
             )
 
-        private_key = "-----BE" + "GIN PRIVATE KEY-----"
-        self._assert_finding("private-key.pem", "private-key-block", private_key)
+        pem_header_a = "-----BE" + "GIN PRIVATE KEY-----"
+        self._assert_finding("private-key.pem", "private-key-block", pem_header_a)
 
-        openssh_key = "-----BE" + "GIN OPENSSH PRIVATE KEY-----"
-        self._assert_finding("openssh-key.pem", "private-key-block", openssh_key)
+        pem_header_b = "-----BE" + "GIN OPENSSH PRIVATE KEY-----"
+        self._assert_finding("openssh-key.pem", "private-key-block", pem_header_b)
 
     def test_redacts_secret_and_sanitizes_control_chars_in_paths(self) -> None:
-        slack_suffix = "SECRETTOKEN" + ("9" * 13)
-        slack_bot = "xoxb-" + ("1" * 12) + "-" + ("2" * 13) + "-" + slack_suffix
+        sample_suffix = "SECRETTOKEN" + ("9" * 13)
+        slack_sample = "xoxb-" + ("1" * 12) + "-" + ("2" * 13) + "-" + sample_suffix
         self._assert_finding(
-            f"{slack_bot}_bak.txt",
+            f"{slack_sample}_bak.txt",
             "slack-token",
             "safe content",
             expected_path="[redacted]_bak.txt",
-            forbidden_output=slack_suffix,
+            forbidden_output=sample_suffix,
         )
 
         long_suffix = "TAIL" + ("Z" * 260)
-        long_slack = "xoxb-" + ("1" * 12) + "-" + long_suffix
+        long_sample = "xoxb-" + ("1" * 12) + "-" + long_suffix
         self._assert_finding(
             "long-slack.txt",
             "slack-token",
-            long_slack,
+            long_sample,
             forbidden_output=long_suffix,
         )
 
-        aws_key_id = "AKIA" + ("Q" * 16)
+        aws_id_sample = "AKIA" + ("Q" * 16)
         self._assert_finding(
-            f"key_{aws_key_id}_prod.txt",
+            f"key_{aws_id_sample}_prod.txt",
             "aws-access-key-id",
             "safe content",
             expected_path="key_[redacted]_prod.txt",
-            forbidden_output=aws_key_id,
+            forbidden_output=aws_id_sample,
         )
 
-        aws_secret = "C" * 39 + "+"
+        aws_value_sample = "C" * 39 + "+"
         self._assert_finding(
-            f"PROD_AWS_SECRET_ACCESS_KEY={aws_secret}_bak.txt",
+            f"PROD_AWS_SECRET_ACCESS_KEY={aws_value_sample}_bak.txt",
             "aws-secret-key-assignment",
             "safe content",
             expected_path="PROD_[redacted]_bak.txt",
-            forbidden_output=aws_secret,
+            forbidden_output=aws_value_sample,
         )
 
-        gh_token = "ghp_" + ("R" * 36)
+        gh_sample = "ghp_" + ("R" * 36)
         self._assert_finding(
-            f"token_{gh_token}_bak.txt",
+            f"token_{gh_sample}_bak.txt",
             "github-token",
             "safe content",
             expected_path="token_[redacted]_bak.txt",
-            forbidden_output=gh_token,
+            forbidden_output=gh_sample,
         )
 
-        padded_basic = base64.b64encode(b"ops-user:secret-pass").decode("ascii")
+        encoded_sample = base64.b64encode(b"ops-user:secret-pass").decode("ascii")
         self._assert_finding(
-            f"HTTP_AUTHORIZATION=Basic {padded_basic}_bak.txt",
+            f"HTTP_AUTHORIZATION=Basic {encoded_sample}_bak.txt",
             "basic-auth-credential",
             "safe content",
             expected_path="HTTP_[redacted]_bak.txt",
-            forbidden_output=padded_basic,
+            forbidden_output=encoded_sample,
         )
 
-        repeated_basic_name = f"Authorization=Basic Authorization=Basic {padded_basic}.txt"
-        repeated_basic_file = self.repo / repeated_basic_name
-        repeated_basic_file.write_text("safe content", encoding="utf-8")
-        self._git("add", repeated_basic_name)
+        repeated_case_name = f"Authorization=Basic Authorization=Basic {encoded_sample}.txt"
+        repeated_case_file = self.repo / repeated_case_name
+        repeated_case_file.write_text("safe content", encoding="utf-8")
+        self._git("add", repeated_case_name)
         try:
             repeated_result = self._run_scanner()
             self.assertEqual(repeated_result.returncode, 1)
@@ -465,10 +465,10 @@ class TrackedSecretsScannerTests(unittest.TestCase):
                 "basic-auth-credential Authorization?Basic?[redacted].txt",
             )
             self.assertEqual(repeated_result.stderr, "")
-            self.assertNotIn(padded_basic, repeated_result.stdout)
-            self.assertNotIn(padded_basic, repeated_result.stderr)
+            self.assertNotIn(encoded_sample, repeated_result.stdout)
+            self.assertNotIn(encoded_sample, repeated_result.stderr)
 
-            repeated_basic_file.unlink()
+            repeated_case_file.unlink()
             repeated_error = self._run_scanner()
             self.assertEqual(repeated_error.returncode, 2)
             self.assertEqual(
@@ -476,34 +476,34 @@ class TrackedSecretsScannerTests(unittest.TestCase):
                 "scanner-error Authorization?Basic?[redacted].txt",
             )
             self.assertEqual(repeated_error.stderr, "")
-            self.assertNotIn(padded_basic, repeated_error.stdout)
-            self.assertNotIn(padded_basic, repeated_error.stderr)
+            self.assertNotIn(encoded_sample, repeated_error.stdout)
+            self.assertNotIn(encoded_sample, repeated_error.stderr)
         finally:
-            self._git("rm", "--quiet", "--force", "--cached", repeated_basic_name)
-            if repeated_basic_file.exists():
-                repeated_basic_file.unlink()
+            self._git("rm", "--quiet", "--force", "--cached", repeated_case_name)
+            if repeated_case_file.exists():
+                repeated_case_file.unlink()
 
-        unsafe_name = f"unsafe\t-{slack_bot}.txt"
+        unsafe_name = f"unsafe\t-{slack_sample}.txt"
         self._assert_finding(
             unsafe_name,
             "slack-token",
             "safe content",
             expected_path="unsafe?-[redacted].txt",
-            forbidden_output=slack_suffix,
+            forbidden_output=sample_suffix,
         )
 
-        nuget_key = "ClearText" + "Password"
+        nuget_attr_name = "ClearText" + "Password"
         nuget_tail = "123tail"
-        nuget_secret = f"secret>{nuget_tail}"
+        nuget_attr_value = f"secret>{nuget_tail}"
         self._assert_finding(
-            f'nuget_<add key="{nuget_key}" value="{nuget_secret}">_bak.xml',
+            f'nuget_<add key="{nuget_attr_name}" value="{nuget_attr_value}">_bak.xml',
             "nuget-cleartext-password",
             "safe content",
             expected_path="nuget_[redacted]_bak.xml",
             forbidden_output=nuget_tail,
         )
 
-        nested_nuget_name = f'<add note=\'<add key="{nuget_key}" value="{nuget_secret}">\' >.xml'
+        nested_nuget_name = f'<add note=\'<add key="{nuget_attr_name}" value="{nuget_attr_value}">\' >.xml'
         nested_nuget_file = self.repo / nested_nuget_name
         nested_nuget_file.write_text("safe content", encoding="utf-8")
         self._git("add", nested_nuget_name)
@@ -535,7 +535,7 @@ class TrackedSecretsScannerTests(unittest.TestCase):
             if nested_nuget_file.exists():
                 nested_nuget_file.unlink()
 
-        self_closing_dir = self.repo / f'<add key="{nuget_key}" value="{nuget_secret}" '
+        self_closing_dir = self.repo / f'<add key="{nuget_attr_name}" value="{nuget_attr_value}" '
         self_closing_dir.mkdir()
         self_closing_rel = f"{self_closing_dir.name}/>_self.xml"
         (self.repo / self_closing_rel).write_text("safe content", encoding="utf-8")
@@ -553,9 +553,9 @@ class TrackedSecretsScannerTests(unittest.TestCase):
                 shutil.rmtree(self_closing_dir)
 
         overlap_prefix = "abcd"
-        overlap_key_id = "AKIA" + ("P" * 16)
+        overlap_mid = "AKIA" + ("P" * 16)
         overlap_suffix = "efghijklmnopqr"
-        overlap_name = f"AWS_SECRET_ACCESS_KEY={overlap_prefix}+{overlap_key_id}+{overlap_suffix}.txt"
+        overlap_name = f"AWS_SECRET_ACCESS_KEY={overlap_prefix}+{overlap_mid}+{overlap_suffix}.txt"
         overlap_file = self.repo / overlap_name
         overlap_file.write_text("safe content", encoding="utf-8")
         self._git("add", overlap_name)
@@ -570,49 +570,49 @@ class TrackedSecretsScannerTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(result.stderr, "")
-            for secret_part in (overlap_prefix, overlap_key_id, overlap_suffix):
-                self.assertNotIn(secret_part, result.stdout)
-                self.assertNotIn(secret_part, result.stderr)
+            for hidden_part in (overlap_prefix, overlap_mid, overlap_suffix):
+                self.assertNotIn(hidden_part, result.stdout)
+                self.assertNotIn(hidden_part, result.stderr)
 
             overlap_file.unlink()
             error_result = self._run_scanner()
             self.assertEqual(error_result.returncode, 2)
             self.assertEqual(error_result.stdout.strip(), "scanner-error [redacted].txt")
-            for secret_part in (overlap_prefix, overlap_key_id, overlap_suffix):
-                self.assertNotIn(secret_part, error_result.stdout)
-                self.assertNotIn(secret_part, error_result.stderr)
+            for hidden_part in (overlap_prefix, overlap_mid, overlap_suffix):
+                self.assertNotIn(hidden_part, error_result.stdout)
+                self.assertNotIn(hidden_part, error_result.stderr)
         finally:
             self._git("rm", "--quiet", "--force", "--cached", overlap_name)
             if overlap_file.exists():
                 overlap_file.unlink()
 
-        dir_aws_secret = "D" * 39 + "+"
-        dir_aws_rel = f"AWS_SECRET_ACCESS_KEY={dir_aws_secret}/file.txt"
+        dir_value_a = "D" * 39 + "+"
+        dir_case_a_rel = f"AWS_SECRET_ACCESS_KEY={dir_value_a}/file.txt"
         self._assert_finding(
-            dir_aws_rel,
+            dir_case_a_rel,
             "aws-secret-key-assignment",
             "safe content",
             expected_path="[redacted]/file.txt",
-            forbidden_output=dir_aws_secret,
+            forbidden_output=dir_value_a,
         )
 
-        dir_basic_value = base64.b64encode(b"service-user:synthetic-pass").decode("ascii")
-        dir_basic_rel = f"Authorization=Basic {dir_basic_value}/file.txt"
+        dir_value_b = base64.b64encode(b"service-user:synthetic-pass").decode("ascii")
+        dir_case_b_rel = f"Authorization=Basic {dir_value_b}/file.txt"
         self._assert_finding(
-            dir_basic_rel,
+            dir_case_b_rel,
             "basic-auth-credential",
             "safe content",
             expected_path="[redacted]/file.txt",
-            forbidden_output=dir_basic_value,
+            forbidden_output=dir_value_b,
         )
 
-        slash_basic_value = base64.b64encode(b"user??:synthetic-pass").decode("ascii")
-        self.assertIn("/", slash_basic_value)
-        slash_basic_rel = f"Authorization=Basic {slash_basic_value}/file.txt"
-        slash_basic_target = self.repo / slash_basic_rel
-        slash_basic_target.parent.mkdir(parents=True, exist_ok=True)
-        slash_basic_target.write_text("safe content", encoding="utf-8")
-        self._git("add", slash_basic_rel)
+        slash_encoded_value = base64.b64encode(b"user??:synthetic-pass").decode("ascii")
+        self.assertIn("/", slash_encoded_value)
+        slash_case_rel = f"Authorization=Basic {slash_encoded_value}/file.txt"
+        slash_case_target = self.repo / slash_case_rel
+        slash_case_target.parent.mkdir(parents=True, exist_ok=True)
+        slash_case_target.write_text("safe content", encoding="utf-8")
+        self._git("add", slash_case_rel)
         try:
             slash_result = self._run_scanner()
             self.assertEqual(slash_result.returncode, 1)
@@ -621,69 +621,69 @@ class TrackedSecretsScannerTests(unittest.TestCase):
                 "basic-auth-credential [redacted]/file.txt",
             )
             self.assertEqual(slash_result.stderr, "")
-            for secret_part in slash_basic_value.split("/"):
-                self.assertNotIn(secret_part, slash_result.stdout)
-                self.assertNotIn(secret_part, slash_result.stderr)
+            for hidden_part in slash_encoded_value.split("/"):
+                self.assertNotIn(hidden_part, slash_result.stdout)
+                self.assertNotIn(hidden_part, slash_result.stderr)
         finally:
-            self._git("rm", "--quiet", "--force", slash_basic_rel)
-            top_dir = self.repo / f"Authorization=Basic {slash_basic_value.split('/')[0]}"
+            self._git("rm", "--quiet", "--force", slash_case_rel)
+            top_dir = self.repo / f"Authorization=Basic {slash_encoded_value.split('/')[0]}"
             if top_dir.exists():
                 shutil.rmtree(top_dir)
 
-        for secret_dir_name, secret_probe in (
-            (f"AWS_SECRET_ACCESS_KEY={dir_aws_secret}", dir_aws_secret),
-            (f"Authorization=Basic {dir_basic_value}", dir_basic_value),
+        for fixture_dir_name, forbidden_text in (
+            (f"AWS_SECRET_ACCESS_KEY={dir_value_a}", dir_value_a),
+            (f"Authorization=Basic {dir_value_b}", dir_value_b),
         ):
-            missing_in_secret_dir = self.repo / secret_dir_name / "file.txt"
-            missing_in_secret_dir.parent.mkdir(parents=True, exist_ok=True)
-            missing_in_secret_dir.write_text("temporary", encoding="utf-8")
-            rel_path = f"{secret_dir_name}/file.txt"
+            missing_in_fixture_dir = self.repo / fixture_dir_name / "file.txt"
+            missing_in_fixture_dir.parent.mkdir(parents=True, exist_ok=True)
+            missing_in_fixture_dir.write_text("temporary", encoding="utf-8")
+            rel_path = f"{fixture_dir_name}/file.txt"
             self._git("add", rel_path)
-            missing_in_secret_dir.unlink()
+            missing_in_fixture_dir.unlink()
             try:
                 error_result = self._run_scanner()
                 self.assertEqual(error_result.returncode, 2)
                 self.assertEqual(error_result.stdout.strip(), "scanner-error [redacted]/file.txt")
-                self.assertNotIn(secret_probe, error_result.stdout)
-                self.assertNotIn(secret_probe, error_result.stderr)
+                self.assertNotIn(forbidden_text, error_result.stdout)
+                self.assertNotIn(forbidden_text, error_result.stderr)
             finally:
                 self._git("rm", "--quiet", "--cached", rel_path)
-                if missing_in_secret_dir.parent.exists():
-                    shutil.rmtree(missing_in_secret_dir.parent)
+                if missing_in_fixture_dir.parent.exists():
+                    shutil.rmtree(missing_in_fixture_dir.parent)
 
     def test_scans_symlink_targets_and_binary_files(self) -> None:
-        google_key = "AIza" + ("K" * 35)
+        google_sample = "AIza" + ("K" * 35)
         link = self.repo / "secret-link"
-        os.symlink(f"target-{google_key}", link)
+        os.symlink(f"target-{google_sample}", link)
         self._git("add", "secret-link")
         try:
             result = self._run_scanner()
             self.assertEqual(result.returncode, 1)
             self.assertEqual(result.stdout.strip(), "google-api-key secret-link")
-            self.assertNotIn(google_key, result.stdout)
+            self.assertNotIn(google_sample, result.stdout)
         finally:
             self._git("rm", "--quiet", "--force", "secret-link")
 
-        dir_aws_secret = "D" * 39 + "+"
-        dir_basic_value = base64.b64encode(b"service-user:synthetic-pass").decode("ascii")
-        for link_name, link_target, expected_rule, secret_probe in (
+        dir_value_a = "D" * 39 + "+"
+        dir_value_b = base64.b64encode(b"service-user:synthetic-pass").decode("ascii")
+        for link_name, link_target, expected_rule, forbidden_text in (
             (
                 "aws-dir-link",
-                f"AWS_SECRET_ACCESS_KEY={dir_aws_secret}/file.txt",
+                f"AWS_SECRET_ACCESS_KEY={dir_value_a}/file.txt",
                 "aws-secret-key-assignment",
-                dir_aws_secret,
+                dir_value_a,
             ),
             (
                 "basic-dir-link",
-                f"Authorization=Basic {dir_basic_value}/file.txt",
+                f"Authorization=Basic {dir_value_b}/file.txt",
                 "basic-auth-credential",
-                dir_basic_value,
+                dir_value_b,
             ),
             (
                 "basic-repeated-link",
-                f"Authorization=Basic Authorization=Basic {dir_basic_value}",
+                f"Authorization=Basic Authorization=Basic {dir_value_b}",
                 "basic-auth-credential",
-                dir_basic_value,
+                dir_value_b,
             ),
         ):
             symlink_path = self.repo / link_name
@@ -693,24 +693,30 @@ class TrackedSecretsScannerTests(unittest.TestCase):
                 result = self._run_scanner()
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout.strip(), f"{expected_rule} {link_name}")
-                self.assertNotIn(secret_probe, result.stdout)
-                self.assertNotIn(secret_probe, result.stderr)
+                self.assertNotIn(forbidden_text, result.stdout)
+                self.assertNotIn(forbidden_text, result.stderr)
             finally:
                 self._git("rm", "--quiet", "--force", link_name)
 
         self._assert_finding(
             "binary.dat",
             "google-api-key",
-            b"\x00" + google_key.encode("ascii"),
-            forbidden_output=google_key,
+            b"\x00" + google_sample.encode("ascii"),
+            forbidden_output=google_sample,
         )
 
     def test_safe_placeholders_and_prose_pass(self) -> None:
-        non_credential_b64 = base64.b64encode(b"not-a-user-pass-pair").decode("ascii")
+        non_pair_b64 = base64.b64encode(b"not-a-user-pass-pair").decode("ascii")
         bare_colon_b64 = base64.b64encode(b":").decode("ascii")
         control_char_b64 = base64.b64encode(b"service-user:synthetic\x00pass").decode("ascii")
-        short_user_only_b64 = base64.b64encode(b"abc:").decode("ascii")
-        short_pass_only_b64 = base64.b64encode(b":abc").decode("ascii")
+        short_left_b64 = base64.b64encode(b"abc:").decode("ascii")
+        short_right_b64 = base64.b64encode(b":abc").decode("ascii")
+        canonical_pair_b64 = base64.b64encode(b"user:" + b"password").decode("ascii")
+        non_canonical_b64 = canonical_pair_b64[:-3] + "B=="
+        self.assertNotEqual(
+            base64.b64encode(base64.b64decode(non_canonical_b64)).decode("ascii"),
+            non_canonical_b64,
+        )
         placeholder_file = self.repo / "safe-placeholders.txt"
         placeholder_file.write_text(
             "\n".join(
@@ -732,12 +738,12 @@ class TrackedSecretsScannerTests(unittest.TestCase):
                     "Authorization: Basic Only (no bearer token)",
                     "Authorization: Basic " + ("G" * 24),
                     "Authorization: Basic ab=c",
-                    f"Authorization: Basic {non_credential_b64}",
+                    f"Authorization: Basic {non_pair_b64}",
                     f"Authorization: Basic {bare_colon_b64}",
                     f"Authorization: Basic {control_char_b64}",
-                    f"Authorization: Basic {short_user_only_b64}",
-                    f"Authorization: Basic {short_pass_only_b64}",
-                    "Authorization: Basic dXNlcjpwYXNzd29yZB==",
+                    f"Authorization: Basic {short_left_b64}",
+                    f"Authorization: Basic {short_right_b64}",
+                    f"Authorization: Basic {non_canonical_b64}",
                     "[redacted credential]",
                 ]
             )
@@ -750,9 +756,9 @@ class TrackedSecretsScannerTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "No tracked secret patterns found.")
 
     def test_ignores_untracked_files(self) -> None:
-        slack_bot = "xoxb-" + ("4" * 12) + "-" + ("M" * 24)
-        untracked = self.repo / "untracked-secret.txt"
-        untracked.write_text(slack_bot, encoding="utf-8")
+        untracked_sample = "xoxb-" + ("4" * 12) + "-" + ("M" * 24)
+        untracked_file = self.repo / "untracked-secret.txt"
+        untracked_file.write_text(untracked_sample, encoding="utf-8")
 
         result = self._run_scanner()
         self.assertEqual(result.returncode, 0)
@@ -763,17 +769,17 @@ class TrackedSecretsScannerTests(unittest.TestCase):
         nested_dir.mkdir(parents=True)
         clean_nested = nested_dir / "clean.txt"
         clean_nested.write_text("safe content", encoding="utf-8")
-        root_secret_key = "AIza" + ("S" * 35)
-        root_secret = self.repo / "root-secret.txt"
-        root_secret.write_text(root_secret_key, encoding="utf-8")
+        root_fixture_value = "AIza" + ("S" * 35)
+        root_fixture_file = self.repo / "root-secret.txt"
+        root_fixture_file.write_text(root_fixture_value, encoding="utf-8")
         self._git("add", "nested/sub/clean.txt", "root-secret.txt")
         try:
             result = self._run_scanner(cwd=nested_dir)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(result.stdout.strip(), "google-api-key root-secret.txt")
             self.assertEqual(result.stderr, "")
-            self.assertNotIn(root_secret_key, result.stdout)
-            self.assertNotIn(root_secret_key, result.stderr)
+            self.assertNotIn(root_fixture_value, result.stdout)
+            self.assertNotIn(root_fixture_value, result.stderr)
         finally:
             self._git("rm", "--quiet", "--force", "root-secret.txt", "nested/sub/clean.txt")
 
@@ -789,19 +795,19 @@ class TrackedSecretsScannerTests(unittest.TestCase):
         finally:
             self._git("rm", "--quiet", "--cached", "missing.txt")
 
-        slack_suffix = "MISSINGSECRET1234567890"
-        slack_bot = "xoxb-" + ("1" * 12) + "-" + ("2" * 13) + "-" + slack_suffix
-        missing_secret = self.repo / f"{slack_bot}_bak.txt"
-        missing_secret.write_text("temporary", encoding="utf-8")
-        self._git("add", missing_secret.name)
-        missing_secret.unlink()
+        missing_suffix = "MISSINGSECRET1234567890"
+        missing_sample = "xoxb-" + ("1" * 12) + "-" + ("2" * 13) + "-" + missing_suffix
+        missing_fixture = self.repo / f"{missing_sample}_bak.txt"
+        missing_fixture.write_text("temporary", encoding="utf-8")
+        self._git("add", missing_fixture.name)
+        missing_fixture.unlink()
         try:
             result = self._run_scanner()
             self.assertEqual(result.returncode, 2)
             self.assertEqual(result.stdout.strip(), "scanner-error [redacted]_bak.txt")
-            self.assertNotIn(slack_suffix, result.stdout)
+            self.assertNotIn(missing_suffix, result.stdout)
         finally:
-            self._git("rm", "--quiet", "--cached", missing_secret.name)
+            self._git("rm", "--quiet", "--cached", missing_fixture.name)
 
         oversized = self.repo / "oversized.dat"
         with open(oversized, "wb") as handle:
@@ -914,18 +920,18 @@ class TrackedSecretsScannerTests(unittest.TestCase):
             self.assertEqual(dotdot_result.returncode, 2)
             self.assertEqual(dotdot_result.stdout.strip(), "scanner-error ../outside.txt")
 
-            traversal_secret = "W" * 39 + "+"
-            secret_traversal_result = self._run_scanner_with_fake_git(
+            traversal_sample = "W" * 39 + "+"
+            traversal_result = self._run_scanner_with_fake_git(
                 inner_repo,
-                [f"../AWS_SECRET_ACCESS_KEY={traversal_secret}/outside.txt".encode("ascii")],
+                [f"../AWS_SECRET_ACCESS_KEY={traversal_sample}/outside.txt".encode("ascii")],
             )
-            self.assertEqual(secret_traversal_result.returncode, 2)
+            self.assertEqual(traversal_result.returncode, 2)
             self.assertEqual(
-                secret_traversal_result.stdout.strip(),
+                traversal_result.stdout.strip(),
                 "scanner-error ../[redacted]/outside.txt",
             )
-            self.assertNotIn(traversal_secret, secret_traversal_result.stdout)
-            self.assertNotIn(traversal_secret, secret_traversal_result.stderr)
+            self.assertNotIn(traversal_sample, traversal_result.stdout)
+            self.assertNotIn(traversal_sample, traversal_result.stderr)
 
         if os.geteuid() != 0:
             unreadable = self.repo / "unreadable.txt"

@@ -19,6 +19,28 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # Major framework upgrades (e.g. .NET 10 / HotChocolate 14+) are tracked for v3.0.0 (#124).
+    ignore:
+      - dependency-name: "HotChocolate.*"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "Microsoft.AspNetCore.*"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "Microsoft.EntityFrameworkCore.*"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types:
+          - "version-update:semver-major"
+      # 4.4.x breaks nullable annotations against Testcontainers 4.17.0; 4.5.0+ drops net8.0 and pulls vulnerable System.Text.Json 10.0.15.
+      - dependency-name: "Docker.DotNet.Enhanced"
+        versions:
+          - ">= 4.4.0"
+      # Pre-1.0 breaking IScalarFieldTypeMappingProvider API change in 0.9.25+ (tracked with v3.0.0 upgrades in #124).
+      - dependency-name: "GraphQlClientGenerator"
+        versions:
+          - ">= 0.9.25"
 
   - package-ecosystem: "npm"
     directory: "/example/livedocs-client"
@@ -33,6 +55,39 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # Pin v2.x example app to compatible Next 15 / React 18 / Node 22 major lines (#124).
+    ignore:
+      - dependency-name: "next"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "eslint-config-next"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "react"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "react-dom"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "eslint-plugin-react-hooks"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "framer-motion"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@types/node"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@types/react"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@types/react-dom"
+        update-types:
+          - "version-update:semver-major"
+      # 0.4.0 ships a broken extensionless ESM import in color_spec_2025.js that breaks Next.js build.
+      - dependency-name: "@material/material-color-utilities"
+        versions:
+          - "0.4.0"
 
   - package-ecosystem: "github-actions"
     directory: "/"

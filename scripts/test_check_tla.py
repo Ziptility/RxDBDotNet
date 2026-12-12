@@ -593,6 +593,17 @@ class CheckTlaScriptTests(unittest.TestCase):
                 original_cfg.replace("CHECK_DEADLOCK TRUE", "(* CHECK_DEADLOCK TRUE *)"),
             ),
             ("unterminated_block_comment", original_cfg + "\n(* unterminated\n"),
+            (
+                "delimiter_adjacent_false",
+                original_cfg.replace("CHECK_DEADLOCK TRUE", "").replace(
+                    "DocIds                      = {1, 2, 3}",
+                    "DocIds                      = {1, 2, 3}CHECK_DEADLOCK FALSE",
+                ),
+            ),
+            (
+                "form_feed_false",
+                original_cfg.replace("CHECK_DEADLOCK TRUE", "CHECK_DEADLOCK\fFALSE"),
+            ),
         ]
         try:
             for label, mutated_cfg in deadlock_mutations:
@@ -709,6 +720,24 @@ class CheckTlaScriptTests(unittest.TestCase):
             (
                 "unterminated_string_literal",
                 original_cfg.replace('"TruncatedMs"', '"TruncatedMs'),
+            ),
+            (
+                "delimiter_adjacent_property",
+                original_cfg.replace(
+                    "DocIds                      = {1, 2, 3}",
+                    "DocIds                      = {1, 2, 3}PROPERTY OtherProp",
+                ),
+            ),
+            (
+                "form_feed_extra_property",
+                original_cfg.replace(
+                    "PROPERTIES\n    EventualPullTermination",
+                    "PROPERTIES\fEventualPullTermination\fOtherProp",
+                ),
+            ),
+            (
+                "non_v174_keyword_does_not_terminate_properties",
+                original_cfg + "\n    ALIAS\n    OtherProp\n",
             ),
         ]
 

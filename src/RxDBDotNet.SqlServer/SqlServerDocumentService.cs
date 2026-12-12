@@ -196,10 +196,6 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
                     cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (DocumentConcurrencyException)
-        {
-            throw;
-        }
         catch
         {
             DbContext.ChangeTracker.Clear();
@@ -381,7 +377,7 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
                 }
                 catch
                 {
-                    await SafeRollbackAndResetAsync(transaction).ConfigureAwait(false);
+                    await SafeRollbackAsync(transaction).ConfigureAwait(false);
                     throw;
                 }
             }
@@ -393,6 +389,10 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         finally
         {
             _inPushScope = false;
+            if (!committed)
+            {
+                DbContext.ChangeTracker.Clear();
+            }
             ResetPushState();
         }
     }
@@ -434,7 +434,7 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         IDbContextTransaction transaction)
     {
         var conflictingIds = ExtractConflictingDocumentIds(exception);
-        await SafeRollbackAndResetAsync(transaction).ConfigureAwait(false);
+        await SafeRollbackAsync(transaction).ConfigureAwait(false);
         return new DocumentConcurrencyException(
             "A concurrent modification was detected while saving replicated documents.",
             conflictingIds,
@@ -595,7 +595,7 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
     {
         var addedIds = _addedDocumentIds.ToList();
 
-        await SafeRollbackAndResetAsync(transaction).ConfigureAwait(false);
+        await SafeRollbackAsync(transaction).ConfigureAwait(false);
 
         if (addedIds.Count == 0)
         {
@@ -692,13 +692,6 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         }
 
         _stampedMetadata.Clear();
-    }
-
-    private async Task SafeRollbackAndResetAsync(IDbContextTransaction transaction)
-    {
-        await SafeRollbackAsync(transaction).ConfigureAwait(false);
-        DbContext.ChangeTracker.Clear();
-        ResetPushState();
     }
 
     private void ResetPushState()

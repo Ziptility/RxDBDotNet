@@ -851,6 +851,107 @@ public sealed class SqlServerConcurrencyAndVisibilityTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task StandaloneSaveChanges_WhenDuplicateKeyLookupHitsTransientError_ShouldRetryAndStillReportConflictOrError()
+    {
+        _testContext = new TestScenarioBuilder().Build();
+        var ct = _testContext.CancellationToken;
+        var (existingWorkspace, _) = await _testContext.HttpClient.CreateWorkspaceAsync(ct);
+        var existingId = existingWorkspace.Id!.Value;
+        var existingName = existingWorkspace.Name!.Value;
+
+        var connectionString = Environment.GetEnvironmentVariable(ConfigKeys.DbConnectionString)
+                               ?? throw new InvalidOperationException($"The '{ConfigKeys.DbConnectionString}' env variable must be set.");
+
+        var commandInterceptor = new TransientFailureCommandInterceptor();
+        var options = new DbContextOptionsBuilder<LiveDocsDbContext>()
+            .UseSqlServer(
+                connectionString,
+                sql => sql.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromMilliseconds(50), errorNumbersToAdd: null))
+            .AddInterceptors(commandInterceptor)
+            .Options;
+
+        var publisher = new RecordingEventPublisher();
+
+        await using (var dupIdContext = new LiveDocsDbContext(options))
+        {
+            var service = new WorkspaceService(dupIdContext, publisher);
+            await service.CreateDocumentAsync(
+                new ReplicatedWorkspace
+                {
+                    Id = existingId,
+                    Name = $"dupR1-{Guid.NewGuid():N}"[..24],
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    IsDeleted = false,
+                    Topics = [existingId.ToString("D")],
+                },
+                ct);
+
+            commandInterceptor.ArmTransientOnNextSelectLookup();
+            Func<Task> save = () => service.SaveChangesAsync(ct);
+            var ex = await save.Should().ThrowAsync<DocumentConcurrencyException>();
+            ex.Which.ConflictingDocumentIds.Should().Contain(existingId);
+
+            commandInterceptor.InjectedFailures.Should().Be(1);
+            dupIdContext.ChangeTracker.Entries().Should().BeEmpty();
+            publisher.PublishedDocuments.Should().BeEmpty();
+        }
+
+        await using (var dupNameContext = new LiveDocsDbContext(options))
+        {
+            var service = new WorkspaceService(dupNameContext, publisher);
+            var distinctId = Provider.Sql.Create();
+            await service.CreateDocumentAsync(
+                new ReplicatedWorkspace
+                {
+                    Id = distinctId,
+                    Name = existingName,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    IsDeleted = false,
+                    Topics = [distinctId.ToString("D")],
+                },
+                ct);
+
+            commandInterceptor.ArmTransientOnNextSelectLookup();
+            Func<Task> save = () => service.SaveChangesAsync(ct);
+            await save.Should().ThrowAsync<DbUpdateException>();
+
+            commandInterceptor.InjectedFailures.Should().Be(2);
+            dupNameContext.ChangeTracker.Entries().Should().BeEmpty();
+            publisher.PublishedDocuments.Should().BeEmpty();
+        }
+
+        await using (var pushTerminalContext = new LiveDocsDbContext(options))
+        {
+            var service = new WorkspaceService(pushTerminalContext, publisher);
+            commandInterceptor.ArmTerminalOnNextSelectLookup();
+
+            Func<Task<List<ReplicatedWorkspace>>> push = () => service.ExecutePushAsync(
+                async innerCt =>
+                {
+                    await service.CreateDocumentAsync(
+                        new ReplicatedWorkspace
+                        {
+                            Id = existingId,
+                            Name = $"dupR2-{Guid.NewGuid():N}"[..24],
+                            UpdatedAt = DateTimeOffset.UtcNow,
+                            IsDeleted = false,
+                            Topics = [existingId.ToString("D")],
+                        },
+                        innerCt);
+                    await service.SaveChangesAsync(innerCt);
+                    return [];
+                },
+                ct);
+
+            await push.Should().ThrowAsync<InvalidOperationException>()
+                .WithMessage("*Simulated terminal failure during duplicate-key lookup*");
+
+            pushTerminalContext.ChangeTracker.Entries().Should().BeEmpty();
+            publisher.PublishedDocuments.Should().BeEmpty();
+        }
+    }
+
+    [Fact]
     public async Task NoOpUpdate_WhenUpdateDoesNotModifyFieldsOrUpdatedAt_ShouldStillEnforceRowVersionOccAndNotPublishStaleEvents()
     {
         _testContext = new TestScenarioBuilder().Build();
@@ -1716,6 +1817,8 @@ public sealed class SqlServerConcurrencyAndVisibilityTests : IAsyncLifetime
     {
         private int _armTransient;
         private int _armTerminal;
+        private int _armTransientSelect;
+        private int _armTerminalSelect;
         private int _injectedFailures;
 
         public int InjectedFailures => Volatile.Read(ref _injectedFailures);
@@ -1728,6 +1831,16 @@ public sealed class SqlServerConcurrencyAndVisibilityTests : IAsyncLifetime
         public void ArmTerminalOnNextSysDateTimeOffset()
         {
             Interlocked.Exchange(ref _armTerminal, 1);
+        }
+
+        public void ArmTransientOnNextSelectLookup()
+        {
+            Interlocked.Exchange(ref _armTransientSelect, 1);
+        }
+
+        public void ArmTerminalOnNextSelectLookup()
+        {
+            Interlocked.Exchange(ref _armTerminalSelect, 1);
         }
 
         public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
@@ -1751,6 +1864,31 @@ public sealed class SqlServerConcurrencyAndVisibilityTests : IAsyncLifetime
             }
 
             return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("SELECT", StringComparison.OrdinalIgnoreCase)
+                && !command.CommandText.Contains("INSERT", StringComparison.OrdinalIgnoreCase)
+                && !command.CommandText.Contains("UPDATE", StringComparison.OrdinalIgnoreCase))
+            {
+                if (Interlocked.Exchange(ref _armTransientSelect, 0) == 1)
+                {
+                    Interlocked.Increment(ref _injectedFailures);
+                    throw new TimeoutException("Simulated transient SQL failure during duplicate-key lookup.");
+                }
+
+                if (Interlocked.Exchange(ref _armTerminalSelect, 0) == 1)
+                {
+                    throw new InvalidOperationException("Simulated terminal failure during duplicate-key lookup.");
+                }
+            }
+
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
         }
     }
 

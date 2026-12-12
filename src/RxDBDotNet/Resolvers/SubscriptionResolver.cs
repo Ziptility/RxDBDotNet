@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using HotChocolate.Resolvers;
 using HotChocolate.Subscriptions;
 using RxDBDotNet.Documents;
 using RxDBDotNet.Models;
@@ -18,23 +19,27 @@ namespace RxDBDotNet.Resolvers;
 /// with a fail-fast approach for reliability and simplicity.
 /// </summary>
 /// <typeparam name="TDocument">The type of document being replicated.</typeparam>
-public sealed class SubscriptionResolver<TDocument> where TDocument : IReplicatedDocument
+public class SubscriptionResolver<TDocument> where TDocument : IReplicatedDocument
 {
     /// <summary>
     /// Provides a stream of document changes for a subscription.
     /// </summary>
     /// <param name="eventReceiver">The event receiver for document changes.</param>
     /// <param name="topics">Optional topics to filter events.</param>
+    /// <param name="context">The active GraphQL resolver context for the subscription.</param>
     /// <param name="cancellationToken">Cancellation token to stop the stream.</param>
     /// <returns>An async enumerable of document changes.</returns>
-    /// <exception cref="ArgumentNullException">When eventReceiver is null.</exception>
-#pragma warning disable CA1822
-    internal IAsyncEnumerable<DocumentPullBulk<TDocument>> DocumentChangedStream(
+    /// <exception cref="ArgumentNullException">
+    /// When <paramref name="eventReceiver" /> or <paramref name="context" /> is <see langword="null" />.
+    /// </exception>
+    public virtual IAsyncEnumerable<DocumentPullBulk<TDocument>> DocumentChangedStream(
         ITopicEventReceiver eventReceiver,
         List<string>? topics,
+        IResolverContext context,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(eventReceiver);
+        ArgumentNullException.ThrowIfNull(context);
         return DocumentChangedStreamInternal(eventReceiver, topics, cancellationToken);
     }
 

@@ -1062,6 +1062,7 @@ public static class GraphQlTypes
     public const string EmailAddress = "EmailAddress";
     public const string Id = "ID";
     public const string Int = "Int";
+    public const string ReplicationCheckpointDateTime = "ReplicationCheckpointDateTime";
     public const string String = "String";
     public const string Uuid = "UUID";
 

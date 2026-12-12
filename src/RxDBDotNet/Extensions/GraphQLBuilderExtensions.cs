@@ -100,6 +100,37 @@ public static class GraphQLBuilderExtensions
         Action<DocumentOptions<TDocument>>? configure = null) where TDocument : class, IReplicatedDocument
     {
         ArgumentNullException.ThrowIfNull(builder);
+        return builder.AddReplicatedDocument<TDocument, SubscriptionResolver<TDocument>>(configure);
+    }
+
+    /// <summary>
+    ///     Adds replication support for a specific document type to the GraphQL schema using a custom
+    ///     subscription resolver. This method configures all necessary types, queries, mutations, and subscriptions
+    ///     for the RxDB replication protocol.
+    /// </summary>
+    /// <typeparam name="TDocument">The type of document to support, which must implement IReplicatedDocument.</typeparam>
+    /// <typeparam name="TSubscriptionResolver">
+    ///     The custom subscription resolver type, which must derive from <see cref="SubscriptionResolver{TDocument}" />.
+    /// </typeparam>
+    /// <param name="builder">The HotChocolate IRequestExecutorBuilder to configure.</param>
+    /// <param name="configure">
+    ///     An optional configuration action to customize the replication options for the document type.
+    /// </param>
+    /// <returns>The configured IRequestExecutorBuilder for method chaining.</returns>
+    /// <remarks>
+    ///     <para>
+    ///         Use this overload when subscription streams require custom authorization, tenant isolation,
+    ///         feature gating, or per-connection filtering based on the active GraphQL
+    ///         <see cref="HotChocolate.Resolvers.IResolverContext" />.
+    ///     </para>
+    /// </remarks>
+    public static IRequestExecutorBuilder AddReplicatedDocument<TDocument, TSubscriptionResolver>(
+        this IRequestExecutorBuilder builder,
+        Action<DocumentOptions<TDocument>>? configure = null)
+        where TDocument : class, IReplicatedDocument
+        where TSubscriptionResolver : SubscriptionResolver<TDocument>
+    {
+        ArgumentNullException.ThrowIfNull(builder);
 
         // Create options instance to use for immediate configuration
         var documentOptions = new DocumentOptions<TDocument>();
@@ -120,10 +151,10 @@ public static class GraphQLBuilderExtensions
 
         return builder.AddResolver<QueryResolver<TDocument>>()
             .AddResolver<MutationResolver<TDocument>>()
-            .AddResolver<SubscriptionResolver<TDocument>>()
+            .AddResolver<TSubscriptionResolver>()
             .ConfigureDocumentQueries(documentOptions)
             .ConfigureDocumentMutations(documentOptions)
-            .ConfigureDocumentSubscriptions(documentOptions);
+            .ConfigureDocumentSubscriptions<TDocument, TSubscriptionResolver>(documentOptions);
     }
 
     private static IRequestExecutorBuilder ConfigureDocumentQueries<TDocument>(
@@ -179,8 +210,7 @@ public static class GraphQLBuilderExtensions
             inputObjectTypeDescriptor.Name(checkpointInputTypeName)
                 .Description($"Input type for the checkpoint of {graphQLTypeName} replication.");
             inputObjectTypeDescriptor.Field(f => f.UpdatedAt)
-                .Type<DateTimeType>()
-                .Description("The timestamp of the last update included in the synchronization batch.");
+                .Description("The exact timestamp of the last update included in the synchronization batch.");
             inputObjectTypeDescriptor.Field(f => f.LastDocumentId)
                 .Type<IdType>()
                 .Description("The ID of the last document included in the synchronization batch.");
@@ -205,6 +235,14 @@ public static class GraphQLBuilderExtensions
         var pushRowTypeName = $"{graphQLTypeName}InputPushRow";
         var pushDocumentsName = $"push{graphQLTypeName}";
         var pushRowArgName = $"{char.ToLowerInvariant(graphQLTypeName[0])}{graphQLTypeName[1..]}PushRow";
+
+        // RxDB protocol compliance: keep the push payload's document list a non-null array even when a mapped
+        // field or authorization error occurs. Registered once per schema via TryAddTypeInterceptor.
+        builder.ConfigureSchema(schemaBuilder =>
+        {
+            schemaBuilder.TryAddTypeInterceptor(new PushPayloadNonNullDataTypeInterceptor());
+            PushPayloadNonNullDataTypeInterceptor.RegisterDocumentType(schemaBuilder, graphQLTypeName);
+        });
 
         builder.AddTypeExtension(new ObjectTypeExtension(objectTypeDescriptor =>
         {
@@ -267,9 +305,11 @@ public static class GraphQLBuilderExtensions
         }
     }
 
-    private static IRequestExecutorBuilder ConfigureDocumentSubscriptions<TDocument>(
+    private static IRequestExecutorBuilder ConfigureDocumentSubscriptions<TDocument, TSubscriptionResolver>(
         this IRequestExecutorBuilder builder,
-        DocumentOptions<TDocument> documentOptions) where TDocument : IReplicatedDocument
+        DocumentOptions<TDocument> documentOptions)
+        where TDocument : IReplicatedDocument
+        where TSubscriptionResolver : SubscriptionResolver<TDocument>
     {
         var graphQLTypeName = GetGraphQLTypeName<TDocument>();
         var streamDocumentName = $"stream{graphQLTypeName}";
@@ -296,11 +336,11 @@ public static class GraphQLBuilderExtensions
                 .Resolve(context => context.GetEventMessage<DocumentPullBulk<TDocument>>())
                 .Subscribe(context =>
                 {
-                    var subscription = context.Resolver<SubscriptionResolver<TDocument>>();
+                    var subscription = context.Resolver<TSubscriptionResolver>();
                     var topicEventReceiver = context.Service<ITopicEventReceiver>();
                     var topics = context.ArgumentValue<List<string>?>("topics");
 
-                    return subscription.DocumentChangedStream(topicEventReceiver, topics, context.RequestAborted);
+                    return subscription.DocumentChangedStream(topicEventReceiver, topics, context, context.RequestAborted);
                 });
 
             AddReadAuthorizationIfNecessary(subscriptionField, documentOptions);

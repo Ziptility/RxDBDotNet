@@ -44,7 +44,7 @@ public class AddFieldErrorTypesTests : IAsyncLifetime
             .ConfigureServices(services =>
             {
                 // Remove the default replicated workspace document service
-                services.RemoveAll(typeof(IDocumentService<ReplicatedWorkspace>));
+                services.RemoveAll<IDocumentService<ReplicatedWorkspace>>();
 
                 // Using Moq, register an instance that throws a CustomTestException when CreateDocumentAsync() is called
                 services.AddSingleton(_ =>
@@ -99,7 +99,9 @@ public class AddFieldErrorTypesTests : IAsyncLifetime
         response.Data.PushWorkspace.Should()
             .NotBeNull();
         response.Data.PushWorkspace?.Workspace.Should()
-            .BeNullOrEmpty();
+            .NotBeNull("the RxDB push protocol requires the document list to be an array, never null");
+        response.Data.PushWorkspace?.Workspace.Should()
+            .BeEmpty();
         response.Data.PushWorkspace?.Errors.Should()
             .NotBeNull();
         response.Data.PushWorkspace?.Errors.Should()

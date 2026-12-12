@@ -48,7 +48,7 @@ internal sealed class ScalarFieldTypeMappingProvider : IScalarFieldTypeMappingPr
                 NetTypeName = typeof(JsonElement).FullName + nullSuffix,
                 FormatMask = null,
             },
-            nameof(DateTime) => new ScalarFieldTypeDescription
+            nameof(DateTime) or "ReplicationCheckpointDateTime" => new ScalarFieldTypeDescription
             {
                 NetTypeName = $"DateTimeOffset{nullSuffix}",
                 FormatMask = null,

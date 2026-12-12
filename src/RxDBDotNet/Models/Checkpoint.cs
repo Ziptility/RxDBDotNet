@@ -1,6 +1,8 @@
 ﻿// src\RxDBDotNet\Models\Checkpoint.cs
 
 using System;
+using HotChocolate;
+using RxDBDotNet.Types;
 
 namespace RxDBDotNet.Models;
 
@@ -36,5 +38,6 @@ public sealed class Checkpoint
     ///         and the client should treat this as a starting point or an indication that no previous checkpoint exists.
     ///     </para>
     /// </summary>
+    [GraphQLType(typeof(CheckpointDateTimeType))]
     public required DateTimeOffset? UpdatedAt { get; init; }
 }

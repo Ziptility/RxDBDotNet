@@ -43,9 +43,15 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         AuthorizationHelper? authorizationHelper,
         CancellationToken cancellationToken)
     {
+        // Enforce read authorization before reading or disclosing any stored document state.
+        // Push conflict responses can return the current server document, so read policies must
+        // fail closed before CategorizeDocumentsAsync invokes GetDocumentByIdAsync or early returns.
+        await AuthorizeOperationAsync(authorizationHelper, currentUser, securityOptions, Operation.Read)
+            .ConfigureAwait(false);
+
         // Early return if no documents are provided.
         // This is an optimization to avoid unnecessary processing.
-        if (documents?.Count == 0)
+        if (documents == null || documents.Count == 0)
         {
             return [];
         }
@@ -199,12 +205,19 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         DocumentSecurityOptions<TDocument>? securityOptions,
         CancellationToken cancellationToken)
     {
+        if (creates.Count == 0 && updates.Count == 0)
+        {
+            return [];
+        }
+
+        // Authorize every write operation required by the batch upfront before invoking any
+        // mutating IDocumentService method so mixed batches cannot perform partial writes.
+        await AuthorizeBatchWritesAsync(creates, updates, authorizationHelper, currentUser, securityOptions)
+            .ConfigureAwait(false);
+
         // Create new documents
         foreach (var create in creates)
         {
-            await AuthorizeOperationAsync(authorizationHelper, currentUser, securityOptions, Operation.Create)
-                .ConfigureAwait(false);
-
             // Set the server timestamp to ensure data integrity and security
             // This overrides any client-provided timestamp, as client-side clocks cannot be trusted
             // It's crucial for maintaining a reliable timeline of document changes and preventing potential exploits
@@ -216,8 +229,7 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         // Update existing documents
         foreach (var update in updates)
         {
-            await HandleDocumentUpdateAsync(update, documentService, authorizationHelper, currentUser,
-                    securityOptions, cancellationToken)
+            await HandleDocumentUpdateAsync(update, documentService, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -230,21 +242,61 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         return [];
     }
 
+    private static async Task AuthorizeBatchWritesAsync(
+        List<TDocument> creates,
+        List<TDocument> updates,
+        AuthorizationHelper? authorizationHelper,
+        ClaimsPrincipal? currentUser,
+        DocumentSecurityOptions<TDocument>? securityOptions)
+    {
+        if (creates.Count > 0)
+        {
+            await AuthorizeOperationAsync(authorizationHelper, currentUser, securityOptions, Operation.Create)
+                .ConfigureAwait(false);
+        }
+
+        var requiresUpdate = false;
+        var requiresDelete = false;
+
+        foreach (var update in updates)
+        {
+            if (update.IsDeleted)
+            {
+                requiresDelete = true;
+            }
+            else
+            {
+                requiresUpdate = true;
+            }
+
+            if (requiresUpdate && requiresDelete)
+            {
+                break;
+            }
+        }
+
+        if (requiresUpdate)
+        {
+            await AuthorizeOperationAsync(authorizationHelper, currentUser, securityOptions, Operation.Update)
+                .ConfigureAwait(false);
+        }
+
+        if (requiresDelete)
+        {
+            await AuthorizeOperationAsync(authorizationHelper, currentUser, securityOptions, Operation.Delete)
+                .ConfigureAwait(false);
+        }
+    }
+
     /// <summary>
     ///     Handles the update of a single document, including soft deletes as per RxDB protocol.
     /// </summary>
     /// <param name="update">The document to update.</param>
     /// <param name="service">The document service to be used for data access.</param>
-    /// <param name="authorizationHelper">The service used for authorization checks.</param>
-    /// <param name="currentUser">Provides access to the current user.</param>
-    /// <param name="securityOptions">A collection of authorization requirements to be checked.</param>
     /// <param name="cancellationToken">A cancellation token that can be used to cancel the work.</param>
-    private static async Task HandleDocumentUpdateAsync(
+    private static Task<TDocument> HandleDocumentUpdateAsync(
         TDocument update,
         IDocumentService<TDocument> service,
-        AuthorizationHelper? authorizationHelper,
-        ClaimsPrincipal? currentUser,
-        DocumentSecurityOptions<TDocument>? securityOptions,
         CancellationToken cancellationToken)
     {
         // Set the server timestamp for updates
@@ -254,25 +306,12 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         // 3. The server has the authoritative timestamp for all document changes
         update.UpdatedAt = DateTimeOffset.UtcNow;
 
-        if (update.IsDeleted)
-        {
-            await AuthorizeOperationAsync(authorizationHelper, currentUser, securityOptions, Operation.Delete)
-                .ConfigureAwait(false);
-
+        return update.IsDeleted
             // Handle soft deletes as per RxDB protocol
             // Documents are never physically deleted, only marked as deleted
-            await service.MarkAsDeletedAsync(update, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        else
-        {
-            await AuthorizeOperationAsync(authorizationHelper, currentUser, securityOptions, Operation.Update)
-                .ConfigureAwait(false);
-
+            ? service.MarkAsDeletedAsync(update, cancellationToken)
             // Update the existing document
-            await service.UpdateDocumentAsync(update, cancellationToken)
-                .ConfigureAwait(false);
-        }
+            : service.UpdateDocumentAsync(update, cancellationToken);
     }
 
     private static Task AuthorizeOperationAsync(

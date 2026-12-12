@@ -299,7 +299,18 @@ internal static class TestUtils
         WorkspaceInputGql workspaceInput,
         CancellationToken cancellationToken)
     {
-        var query = new QueryQueryBuilderGql().WithPullWorkspace(new WorkspacePullBulkQueryBuilderGql().WithAllFields(), 20000);
+        Debug.Assert(workspaceInput.Id != null, "workspaceInput.Id != null");
+        var workspaceFilter = new WorkspaceFilterInputGql
+        {
+            Id = new UuidOperationFilterInputGql
+            {
+                Eq = workspaceInput.Id.Value,
+            },
+        };
+        var query = new QueryQueryBuilderGql().WithPullWorkspace(
+            new WorkspacePullBulkQueryBuilderGql().WithAllFields(),
+            10,
+            where: workspaceFilter);
 
         var response = await httpClient.PostGqlQueryAsync(query, cancellationToken);
 
@@ -313,7 +324,6 @@ internal static class TestUtils
             Assert.Fail("The pulled workspace must not be null");
         }
 
-        Debug.Assert(workspaceInput.Id != null, "workspaceInput.Id != null");
         pulledWorkspace.Id.Should()
             .Be(workspaceInput.Id.Value);
         pulledWorkspace.Name.Should()
@@ -332,7 +342,17 @@ internal static class TestUtils
         CancellationToken cancellationToken,
         string? jwtAccessToken = null)
     {
-        var query = new QueryQueryBuilderGql().WithPullWorkspace(new WorkspacePullBulkQueryBuilderGql().WithAllFields(), 1000);
+        var workspaceFilter = new WorkspaceFilterInputGql
+        {
+            Id = new UuidOperationFilterInputGql
+            {
+                Eq = workspaceId,
+            },
+        };
+        var query = new QueryQueryBuilderGql().WithPullWorkspace(
+            new WorkspacePullBulkQueryBuilderGql().WithAllFields(),
+            10,
+            where: workspaceFilter);
 
         var response = await httpClient.PostGqlQueryAsync(query, cancellationToken, jwtAccessToken);
 
@@ -468,8 +488,18 @@ internal static class TestUtils
         Guid liveDocId,
         CancellationToken cancellationToken)
     {
-        var query = new QueryQueryBuilderGql().WithPullLiveDoc(new LiveDocPullBulkQueryBuilderGql().WithAllFields()
-            .WithDocuments(new LiveDocQueryBuilderGql().WithAllFields()), 1000);
+        var liveDocFilter = new LiveDocFilterInputGql
+        {
+            Id = new UuidOperationFilterInputGql
+            {
+                Eq = liveDocId,
+            },
+        };
+        var query = new QueryQueryBuilderGql().WithPullLiveDoc(
+            new LiveDocPullBulkQueryBuilderGql().WithAllFields()
+                .WithDocuments(new LiveDocQueryBuilderGql().WithAllFields()),
+            10,
+            where: liveDocFilter);
 
         var response = await httpClient.PostGqlQueryAsync(query, cancellationToken);
 

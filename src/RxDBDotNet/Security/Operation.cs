@@ -21,7 +21,7 @@ public enum Operation
 
     /// <summary>
     /// Represents an operation that reads a replicated document.
-    /// This includes pulls and subscriptions.
+    /// This includes pulls, subscriptions, and push mutations (which read stored document state and may return conflicting server documents).
     /// </summary>
     [GraphQLName("Read")]
     Read = 1 << 0,

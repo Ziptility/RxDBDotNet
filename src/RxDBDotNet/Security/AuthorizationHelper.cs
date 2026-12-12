@@ -1,6 +1,7 @@
 ﻿// src\RxDBDotNet\Security\AuthorizationHelper.cs
 
 using System;
+using System.Collections.Generic;
 using System.Security.Authentication;
 using System.Security.Claims;
 using System.Threading.Tasks;
@@ -18,6 +19,7 @@ public sealed class AuthorizationHelper(IAuthorizationService? authorizationServ
 {
     /// <summary>
     /// Authorizes a user for a specific document operation based on provided security options.
+    /// Every policy requirement matching the document operation must succeed.
     /// </summary>
     /// <typeparam name="TDocument">The type of the document being operated on.</typeparam>
     /// <param name="currentUser">The current user attempting the operation.</param>
@@ -44,33 +46,39 @@ public sealed class AuthorizationHelper(IAuthorizationService? authorizationServ
             return;
         }
 
-        var matchingPolicyRequirement = securityOptions.PolicyRequirements.Find(pr =>
-            pr.DocumentOperation.Operation == documentOperation.Operation &&
-            pr.DocumentOperation.DocumentType == documentOperation.DocumentType);
+        List<string>? matchingPolicies = null;
 
-        if (matchingPolicyRequirement == null)
+        foreach (var policyRequirement in securityOptions.PolicyRequirements)
+        {
+            if (policyRequirement.DocumentOperation.Operation == documentOperation.Operation
+                && policyRequirement.DocumentOperation.DocumentType == documentOperation.DocumentType)
+            {
+                matchingPolicies ??= [];
+                matchingPolicies.Add(policyRequirement.Policy);
+            }
+        }
+
+        if (matchingPolicies == null)
         {
             return;
         }
 
-        if (currentUser == null)
+        if (currentUser?.Identity?.IsAuthenticated != true)
         {
             throw new AuthenticationException("Authentication required to access this resource.");
         }
 
-        if (currentUser.Identity?.IsAuthenticated != true)
+        foreach (var policy in matchingPolicies)
         {
-            throw new AuthenticationException("Authentication required to access this resource.");
-        }
+            var authorizationResult = await authorizationService.AuthorizeAsync(
+                    currentUser,
+                    resource: null,
+                    policy).ConfigureAwait(false);
 
-        var authorizationResult = await authorizationService.AuthorizeAsync(
-                currentUser,
-                resource: null,
-                matchingPolicyRequirement.Policy).ConfigureAwait(false);
-
-        if (!authorizationResult.Succeeded)
-        {
-            throw new UnauthorizedAccessException("Access denied due to insufficient permissions.");
+            if (!authorizationResult.Succeeded)
+            {
+                throw new UnauthorizedAccessException("Access denied due to insufficient permissions.");
+            }
         }
     }
 }

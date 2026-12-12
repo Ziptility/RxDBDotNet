@@ -1,10 +1,12 @@
 ﻿// src\RxDBDotNet\Resolvers\SubscriptionResolver.cs
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using HotChocolate.Execution;
 using HotChocolate.Resolvers;
 using HotChocolate.Subscriptions;
 using RxDBDotNet.Documents;
@@ -54,8 +56,7 @@ public class SubscriptionResolver<TDocument> where TDocument : IReplicatedDocume
     {
         var streamName = $"Stream_{typeof(TDocument).Name}";
 
-        var sourceStream = await eventReceiver
-            .SubscribeAsync<DocumentPullBulk<TDocument>>(streamName, cancellationToken)
+        var sourceStream = await SubscribeSerializedAsync(eventReceiver, streamName, cancellationToken)
             .ConfigureAwait(false);
 
         await using (sourceStream.ConfigureAwait(false))
@@ -70,6 +71,28 @@ public class SubscriptionResolver<TDocument> where TDocument : IReplicatedDocume
                     yield return filtered;
                 }
             }
+        }
+    }
+
+    private static async ValueTask<ISourceStream<DocumentPullBulk<TDocument>>> SubscribeSerializedAsync(
+        ITopicEventReceiver eventReceiver,
+        string streamName,
+        CancellationToken cancellationToken)
+    {
+        // HotChocolate.Subscriptions 13.9.x DefaultTopic<T>.TrySubscribe() acquires a read lock
+        // instead of a write lock before mutating its subscriber list, which can drop concurrent
+        // subscribers on the same topic. Serialize per-stream registration until upstream 13.x fixes it.
+        var streamLock = SubscriptionStreamLock.Get(streamName);
+        await streamLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await eventReceiver
+                .SubscribeAsync<DocumentPullBulk<TDocument>>(streamName, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            streamLock.Release();
         }
     }
 
@@ -131,5 +154,15 @@ public class SubscriptionResolver<TDocument> where TDocument : IReplicatedDocume
         }
 
         return false;
+    }
+}
+
+file static class SubscriptionStreamLock
+{
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> Locks = new(StringComparer.Ordinal);
+
+    internal static SemaphoreSlim Get(string streamName)
+    {
+        return Locks.GetOrAdd(streamName, static _ => new SemaphoreSlim(1, 1));
     }
 }

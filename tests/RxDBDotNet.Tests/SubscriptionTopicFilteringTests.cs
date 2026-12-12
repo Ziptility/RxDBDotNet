@@ -303,6 +303,143 @@ public sealed class SubscriptionTopicFilteringTests
         sharedBulk.Documents.Select(d => d.Id).Should().Equal(docA.Id, docB.Id);
     }
 
+    [Fact]
+    public async Task DocumentChangedStream_ConcurrentSubscribersOnRealPubSub_ShouldDeliverEventToEverySubscriber()
+    {
+        // Arrange: regression test for HotChocolate 13.9.21 DefaultTopic<TMessage>.TrySubscribe()
+        // taking EnterReadLock() around List<Channel<T>>.Add, which drops subscribers when multiple
+        // clients subscribe concurrently to the same stream unless SubscriptionResolver serializes
+        // underlying SubscribeAsync registration per stream.
+        const int rounds = 50;
+        const int concurrentSubscribers = 16;
+
+        var services = new ServiceCollection();
+        services.AddGraphQLServer()
+            .AddInMemorySubscriptions();
+
+        await using var provider = services.BuildServiceProvider();
+        var eventReceiver = provider.GetRequiredService<ITopicEventReceiver>();
+        var eventSender = provider.GetRequiredService<ITopicEventSender>();
+        var resolver = new SubscriptionResolver<TenantStreamDocument>();
+        var context = new Mock<IResolverContext>().Object;
+
+        var missedSubscribers = 0;
+
+        for (var round = 0; round < rounds && missedSubscribers == 0; round++)
+        {
+            var readiness = new SubscriptionReadinessTracker(concurrentSubscribers);
+            var startGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var roundCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+
+            var docA = CreateDocument(["t1"]);
+            var docB = CreateDocument(["t2"]);
+            var bulk = new DocumentPullBulk<TenantStreamDocument>
+            {
+                Documents = [docA, docB],
+                Checkpoint = new Checkpoint
+                {
+                    LastDocumentId = docB.Id,
+                    UpdatedAt = docB.UpdatedAt,
+                },
+            };
+
+            var subscriberTasks = new Task<(bool Delivered, Guid? ReceivedDocId)>[concurrentSubscribers];
+            for (var i = 0; i < concurrentSubscribers; i++)
+            {
+                var subscribedTopic = i % 2 == 0 ? "t1" : "t2";
+                subscriberTasks[i] = Task.Run(async () =>
+                {
+                    await startGate.Task;
+                    var signalingReceiver = new ReadinessSignalingReceiver(eventReceiver, readiness);
+                    await using var enumerator = resolver
+                        .DocumentChangedStream(signalingReceiver, [subscribedTopic], context, roundCts.Token)
+                        .GetAsyncEnumerator(roundCts.Token);
+
+                    try
+                    {
+                        if (!await enumerator.MoveNextAsync())
+                        {
+                            return (false, (Guid?)null);
+                        }
+
+                        var docs = enumerator.Current.Documents;
+                        return (docs.Count == 1, docs.Count == 1 ? docs[0].Id : (Guid?)null);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return (false, (Guid?)null);
+                    }
+                });
+            }
+
+            startGate.SetResult();
+            await readiness.WaitAllSubscribedAsync(roundCts.Token);
+
+            await eventSender.SendAsync($"Stream_{nameof(TenantStreamDocument)}", bulk, roundCts.Token);
+
+            var outcomes = await Task.WhenAll(subscriberTasks);
+            for (var i = 0; i < concurrentSubscribers; i++)
+            {
+                var expectedId = i % 2 == 0 ? docA.Id : docB.Id;
+                if (!outcomes[i].Delivered || outcomes[i].ReceivedDocId != expectedId)
+                {
+                    missedSubscribers++;
+                }
+            }
+        }
+
+        // Assert
+        missedSubscribers.Should().Be(0, "every concurrent subscriber must stay registered and receive its matching document");
+    }
+
+    [Fact]
+    public async Task DocumentChangedStream_WhenSubscribeFailsOrCancels_ShouldNotDeadlockOrCorruptSubsequentSubscribers()
+    {
+        // Arrange
+        var resolver = new SubscriptionResolver<TenantStreamDocument>();
+        var context = new Mock<IResolverContext>().Object;
+
+        var throwingReceiver = new Mock<ITopicEventReceiver>();
+        throwingReceiver
+            .Setup(x => x.SubscribeAsync<DocumentPullBulk<TenantStreamDocument>>(
+                $"Stream_{nameof(TenantStreamDocument)}",
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Simulated broker failure"));
+
+        var expectedDoc = CreateDocument(["t1"]);
+        var expectedBulk = new DocumentPullBulk<TenantStreamDocument>
+        {
+            Documents = [expectedDoc],
+            Checkpoint = new Checkpoint
+            {
+                LastDocumentId = expectedDoc.Id,
+                UpdatedAt = expectedDoc.UpdatedAt,
+            },
+        };
+        var healthyReceiver = CreateReceiver(expectedBulk);
+
+        // Act 1: pre-cancelled token fails before entering try and must not over-release the stream semaphore.
+        using var cancelledCts = new CancellationTokenSource();
+        await cancelledCts.CancelAsync();
+        var cancelledAct = async () => await CollectAllAsync(
+            resolver.DocumentChangedStream(healthyReceiver, ["t1"], context, cancelledCts.Token));
+        await cancelledAct.Should().ThrowAsync<OperationCanceledException>();
+
+        // Act 2: exception inside SubscribeAsync must release the stream semaphore in finally.
+        var failingAct = async () => await CollectAllAsync(
+            resolver.DocumentChangedStream(throwingReceiver.Object, ["t1"], context, CancellationToken.None));
+        await failingAct.Should().ThrowAsync<InvalidOperationException>().WithMessage("Simulated broker failure");
+
+        // Act 3: subsequent healthy subscription acquires and releases the lock cleanly without deadlock or SemaphoreFullException.
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var results = await CollectAllAsync(
+            resolver.DocumentChangedStream(healthyReceiver, ["t1"], context, timeoutCts.Token));
+
+        // Assert
+        results.Should().HaveCount(1);
+        results[0].Documents.Select(d => d.Id).Should().Equal(expectedDoc.Id);
+    }
+
     private static TenantStreamDocument CreateDocument(List<string>? topics)
     {
         return new TenantStreamDocument
@@ -378,5 +515,30 @@ public sealed class SubscriptionTopicFilteringTests
         public bool AreDocumentsEqual(TenantStreamDocument document1, TenantStreamDocument document2) => document1.Id == document2.Id;
 
         public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class ReadinessSignalingReceiver(
+        ITopicEventReceiver inner,
+        SubscriptionReadinessTracker readiness) : ITopicEventReceiver
+    {
+        public async ValueTask<ISourceStream<TMessage>> SubscribeAsync<TMessage>(
+            string topicName,
+            CancellationToken cancellationToken = default)
+        {
+            var stream = await inner.SubscribeAsync<TMessage>(topicName, cancellationToken);
+            readiness.SignalSubscribed();
+            return stream;
+        }
+
+        public async ValueTask<ISourceStream<TMessage>> SubscribeAsync<TMessage>(
+            string topicName,
+            int? bufferCapacity,
+            TopicBufferFullMode? bufferFullMode,
+            CancellationToken cancellationToken = default)
+        {
+            var stream = await inner.SubscribeAsync<TMessage>(topicName, bufferCapacity, bufferFullMode, cancellationToken);
+            readiness.SignalSubscribed();
+            return stream;
+        }
     }
 }

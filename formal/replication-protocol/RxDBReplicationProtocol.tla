@@ -5,24 +5,24 @@
 (* Grounded in the RxDBDotNet resolver and security architecture:          *)
 (*   - QueryResolver<TDocument>.PullDocumentsAsync                         *)
 (*       (UpdatedAt, Id) checkpoint pagination, tie-breaking, and          *)
-(*       target v2.0.0 7-digit ReplicationCheckpointDateTime vs.           *)
-(*       millisecond-truncated keys (src/ v1.2.1 currently uses            *)
-(*       HotChocolate DateTimeType).                                       *)
+(*       7-digit ReplicationCheckpointDateTime vs. millisecond-truncated   *)
+(*       client-derived resume keys.                                       *)
 (*   - MutationResolver<TDocument>.PushDocumentsAsync                      *)
 (*       Target v2.0.0 pipeline: AuthorizeRead -> CategorizeDocumentsAsync *)
 (*       -> AuthorizeBatchWrites -> ApplyChangesAsync -> SaveChangesAsync, *)
 (*       including multi-row mixed-operation batches (Create, Update,      *)
 (*       SoftDelete) and client conflict-retry convergence.                *)
 (*       Note: EnforceReadBeforeCategorize = TRUE and                      *)
-(*       EnforceUpfrontBatchAuth = TRUE are target v2.0.0 mitigations not  *)
-(*       yet implemented in src/ (v1.2.1); v1.2.1 also stamps UpdatedAt    *)
-(*       before SaveChangesAsync, so hosts must override UpdatedAt at      *)
-(*       commit time to satisfy TimestampMode = "AtCommit".                *)
+(*       EnforceUpfrontBatchAuth = TRUE are target v2.0.0 mitigations      *)
+(*       tracked for src/ (not yet enforced on main); MutationResolver     *)
+(*       also stamps UpdatedAt before SaveChangesAsync, so hosts must      *)
+(*       override UpdatedAt at commit time to satisfy                      *)
+(*       TimestampMode = "AtCommit".                                       *)
 (*   - SubscriptionResolver<TDocument>.DocumentChangedStream               *)
 (*       Authorized, non-mutating, FIFO topic filtering. PushCommit models *)
-(*       per-document filtering over a batch; src/ v1.2.1 filters whole    *)
-(*       DocumentPullBulk payloads via Exists(...) and relies on           *)
-(*       DefaultEventPublisher emitting single-document bulks.             *)
+(*       per-document filtering over a batch; default SubscriptionResolver *)
+(*       filters whole DocumentPullBulk payloads via Exists(...) and       *)
+(*       relies on DefaultEventPublisher emitting single-document bulks.   *)
 (*   - IDocumentService<TDocument> persistence contract boundaries         *)
 (*       Optimistic concurrency control (OCC) vs. unprotected TOCTOU,      *)
 (*       and commit-order timestamp assignment vs. pre-commit stamping.    *)
@@ -37,11 +37,11 @@ CONSTANTS
     DocIds,                       \* Finite set of positive integer document IDs (ordered like GUID strings)
     PageSize,                     \* Pull batch limit (forcing interior boundaries inside UpdatedAt ties)
     MaxClock,                     \* Upper bound on monotonic server timestamp ticks
-    EnforceReadBeforeCategorize,  \* Target v2.0.0 (not yet in src/ v1.2.1): TRUE authorizes Operation.Read before CategorizeDocumentsAsync
-    EnforceUpfrontBatchAuth,      \* Target v2.0.0 (not yet in src/ v1.2.1): TRUE authorizes all batch write ops before any IDocumentService write
+    EnforceReadBeforeCategorize,  \* Target v2.0.0 (pending in src/): TRUE authorizes Operation.Read before CategorizeDocumentsAsync
+    EnforceUpfrontBatchAuth,      \* Target v2.0.0 (pending in src/): TRUE authorizes all batch write ops before any IDocumentService write
     PersistenceMode,              \* "OCC" | "UnprotectedTOCTOU"
-    TimestampMode,                \* "AtCommit" (host commit-order override) | "BeforeCommit" (v1.2.1 MutationResolver pre-commit stamping)
-    CheckpointPrecision           \* "Full" (target v2.0.0 7-digit ReplicationCheckpointDateTime, not yet in src/ v1.2.1) | "TruncatedMs"
+    TimestampMode,                \* "AtCommit" (host commit-order override) | "BeforeCommit" (MutationResolver pre-commit stamping)
+    CheckpointPrecision           \* "Full" (7-digit ReplicationCheckpointDateTime) | "TruncatedMs" (client-truncated resume key)
 
 ASSUME
     /\ DocIds = {1, 2, 3}
@@ -215,13 +215,14 @@ VARIABLES
     writeGoalDone,            \* [WriterClients -> BOOLEAN] writer completed its committed push
     unauthProbed,             \* BOOLEAN: unauthenticated Push conflict probe executed (Pull/Subscribe exclude unauth statically)
     creatorPushDone,          \* BOOLEAN: creator mixed-batch auth test executed
-    checkpointMonotonicityOk  \* BOOLEAN: server PullDocumentsAsync monotonicity contract
+    checkpointMonotonicityOk, \* BOOLEAN: server PullDocumentsAsync monotonicity contract
+    pullRedeliveryToggle      \* BOOLEAN: toggles only on non-advancing truncated pull re-delivery (keeps WF_vars(Next) live without bloating Protocol.cfg)
 
 vars == <<
     store, clock, pushTx, clientCp, pullState, pulledVer, clientLocal,
     creatorDoc1, subInbox, unauthDisclosed, subScopeViolations,
     writerBTarget, writeGoalDone, unauthProbed, creatorPushDone,
-    checkpointMonotonicityOk
+    checkpointMonotonicityOk, pullRedeliveryToggle
 >>
 
 -----------------------------------------------------------------------------
@@ -286,6 +287,7 @@ TypeOK ==
     /\ unauthProbed \in BOOLEAN
     /\ creatorPushDone \in BOOLEAN
     /\ checkpointMonotonicityOk \in BOOLEAN
+    /\ pullRedeliveryToggle \in BOOLEAN
 
 -----------------------------------------------------------------------------
 (* Initial state                                                           *)
@@ -329,6 +331,7 @@ Init ==
     /\ unauthProbed = FALSE
     /\ creatorPushDone = FALSE
     /\ checkpointMonotonicityOk = TRUE
+    /\ pullRedeliveryToggle = FALSE
 
 -----------------------------------------------------------------------------
 (* Actions: Unauthenticated Push conflict probe                            *)
@@ -355,7 +358,8 @@ UnauthSecurityProbe ==
                    ELSE unauthDisclosed
     /\ UNCHANGED <<store, clock, clientCp, pullState, pulledVer, clientLocal,
                    creatorDoc1, subInbox, subScopeViolations, writerBTarget,
-                   writeGoalDone, creatorPushDone, checkpointMonotonicityOk>>
+                   writeGoalDone, creatorPushDone, checkpointMonotonicityOk,
+                   pullRedeliveryToggle>>
 
 -----------------------------------------------------------------------------
 (* Actions: Authorized Pull                                                *)
@@ -392,6 +396,14 @@ ClientPull(c) ==
                       THEN ClientDoc(store[d])
                       ELSE clientLocal[c][d]]]
            /\ checkpointMonotonicityOk' = (checkpointMonotonicityOk /\ monoStepOk)
+           \* Toggle observable RPC parity on non-advancing truncated re-delivery so
+           \* <<ClientPull(c)>>_vars stays strictly non-stuttering under WF_vars(Next).
+           \* Under CheckpointPrecision = "Full", nonEmpty => nextCp # inCp, so this
+           \* bit stays FALSE in every reachable state of Protocol.cfg (zero overhead).
+           /\ pullRedeliveryToggle' =
+                  IF nonEmpty /\ nextCp = inCp
+                  THEN ~pullRedeliveryToggle
+                  ELSE pullRedeliveryToggle
     /\ UNCHANGED <<store, clock, pushTx, creatorDoc1, subInbox,
                    unauthDisclosed, subScopeViolations, writerBTarget,
                    writeGoalDone, unauthProbed, creatorPushDone>>
@@ -451,7 +463,7 @@ CreatorPushStart ==
     /\ UNCHANGED <<store, clock, clientCp, pullState, pulledVer, clientLocal,
                    subInbox, unauthDisclosed, subScopeViolations,
                    writerBTarget, writeGoalDone, unauthProbed,
-                   checkpointMonotonicityOk>>
+                   checkpointMonotonicityOk, pullRedeliveryToggle>>
 
 \* Authorized writers submit real protocol batches:
 \*   writerA: multi-row atomic batch [Create(3), Update(1)] (creates a dynamic timestamp tie)
@@ -496,7 +508,7 @@ WriterPushStart(w) ==
     /\ UNCHANGED <<store, clock, clientCp, pullState, pulledVer, creatorDoc1,
                    subInbox, unauthDisclosed, subScopeViolations,
                    writerBTarget, writeGoalDone, unauthProbed, creatorPushDone,
-                   checkpointMonotonicityOk>>
+                   checkpointMonotonicityOk, pullRedeliveryToggle>>
 
 \* Step 2 of Push: ApplyChangesAsync (authorize writes, stage IDocumentService mutations,
 \* and stamp UpdatedAt before commit under TimestampMode = "BeforeCommit", matching v1.2.1).
@@ -531,7 +543,7 @@ PushApply(c) ==
     /\ UNCHANGED <<store, clientCp, pullState, pulledVer, clientLocal,
                    creatorDoc1, subInbox, unauthDisclosed, subScopeViolations,
                    writerBTarget, writeGoalDone, unauthProbed,
-                   checkpointMonotonicityOk>>
+                   checkpointMonotonicityOk, pullRedeliveryToggle>>
 
 \* Step 3 of Push: SaveChangesAsync (atomic transaction commit + FIFO subscription publish).
 \* Under PersistenceMode = "OCC", verifies store versions still match Categorize snapshot;
@@ -593,7 +605,8 @@ PushCommit(c) ==
                   /\ UNCHANGED clientLocal
     /\ UNCHANGED <<clientCp, pullState, pulledVer, creatorDoc1,
                    unauthDisclosed, subScopeViolations, writerBTarget,
-                   unauthProbed, creatorPushDone, checkpointMonotonicityOk>>
+                   unauthProbed, creatorPushDone, checkpointMonotonicityOk,
+                   pullRedeliveryToggle>>
 
 -----------------------------------------------------------------------------
 (* Actions: Live Subscription stream delivery (non-mutating FIFO)          *)
@@ -616,7 +629,8 @@ DeliverSubscription(c) ==
                      ELSE clientLocal[c][d]]]
     /\ UNCHANGED <<store, clock, pushTx, clientCp, pullState, pulledVer,
                    creatorDoc1, unauthDisclosed, writerBTarget, writeGoalDone,
-                   unauthProbed, creatorPushDone, checkpointMonotonicityOk>>
+                   unauthProbed, creatorPushDone, checkpointMonotonicityOk,
+                   pullRedeliveryToggle>>
 
 -----------------------------------------------------------------------------
 (* Quiescence (enabled ONLY once every protocol obligation is satisfied)   *)

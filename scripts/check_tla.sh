@@ -10,6 +10,8 @@ readonly TLA_VERSION="v1.7.4"
 readonly TLA_URL="https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar"
 readonly TLA_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 readonly TLC_WORKERS="1"
+readonly TLC_FP="0"
+readonly TLC_SEED="1"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
@@ -178,6 +180,8 @@ run_tlc() {
         -cp "$TLA_JAR" \
         tlc2.TLC \
         -workers "$TLC_WORKERS" \
+        -fp "$TLC_FP" \
+        -seed "$TLC_SEED" \
         -cleanup \
         -metadir "$meta_dir" \
         -config "$cfg_path" \
@@ -384,7 +388,7 @@ extract_cfg_properties() {
     ' <<< "$tokens"
 }
 
-echo "Verifying safe configuration: Protocol.cfg (deadlock checking enabled, workers=${TLC_WORKERS})..."
+echo "Verifying safe configuration: Protocol.cfg (deadlock checking enabled, workers=${TLC_WORKERS}, fp=${TLC_FP}, seed=${TLC_SEED})..."
 if [[ ! -f "${SPEC_DIR}/Protocol.cfg" ]]; then
     echo "Error: TLC configuration not found at ${SPEC_DIR}/Protocol.cfg" >&2
     exit 1
@@ -439,7 +443,6 @@ has_expected_liveness_cycle() {
         BEGIN {
             action = ENVIRON["EXPECTED_ACTION"]
             prefix = "<" action " "
-            last_action = ""
             matched = 0
         }
         {
@@ -449,22 +452,6 @@ has_expected_liveness_cycle() {
                 if (pos > 0 && substr($0, pos + 2, length(prefix)) == prefix) {
                     matched = 1
                 }
-                next
-            }
-            if ($0 ~ /^State [0-9]+: </) {
-                pos = index($0, ": <")
-                if (pos > 0 && substr($0, pos + 2, length(prefix)) == prefix) {
-                    last_action = action
-                } else {
-                    last_action = "OTHER"
-                }
-                next
-            }
-            if ($0 ~ /^State [0-9]+: Stuttering[ \t]*$/) {
-                if (last_action == action) {
-                    matched = 1
-                }
-                next
             }
         }
         END {

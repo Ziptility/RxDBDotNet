@@ -325,6 +325,10 @@ class CheckTlaScriptTests(unittest.TestCase):
             self.assertIn("-cleanup", args)
             workers_idx = args.index("-workers")
             self.assertEqual(args[workers_idx + 1], "1")
+            fp_idx = args.index("-fp")
+            self.assertEqual(args[fp_idx + 1], "0")
+            seed_idx = args.index("-seed")
+            self.assertEqual(args[seed_idx + 1], "1")
             cp_idx = args.index("-cp")
             self.assertEqual(args[cp_idx + 1], str(cached_jar))
             cfg_idx = args.index("-config")
@@ -794,26 +798,34 @@ class CheckTlaScriptTests(unittest.TestCase):
         finally:
             cfg_path.write_text(original_cfg, encoding="utf-8")
 
-        # Valid TLC fixed-point self-loop output (State N: <ClientPull ...> -> State N+1: Stuttering) must pass.
-        self_loop_plan = dict(DEFAULT_JAVA_PLAN)
-        self_loop_plan["FindingTruncatedCheckpoint.cfg"] = {
-            "rc": 13,
-            "stdout": (
-                "Error: Temporal properties were violated.\n"
-                "State 1: <Initial predicate>\n"
-                "State 17: <ClientPull line 365, col 5 to line 397, col 65 of module RxDBReplicationProtocol>\n"
-                "State 18: Stuttering\n"
-            ),
-        }
-        env_self_loop, _, _ = self._build_env(
-            java_plan=self_loop_plan,
-            extra_env={"TLA2TOOLS_CACHE": str(cached_jar)},
-        )
-        self_loop_res = self._run_script(env_self_loop)
-        self.assertEqual(self_loop_res.returncode, 0, self_loop_res.stderr)
-
-        # Negative TLC output guards on FindingTruncatedCheckpoint.cfg.
+        # Negative TLC output guards on FindingTruncatedCheckpoint.cfg (including any Stuttering trace).
         bad_outputs = [
+            (
+                "stuttering_after_client_pull",
+                {
+                    "rc": 13,
+                    "stdout": (
+                        "Error: Temporal properties were violated.\n"
+                        "State 1: <Initial predicate>\n"
+                        "State 17: <ClientPull line 365, col 5 to line 397, col 65 of module RxDBReplicationProtocol>\n"
+                        "State 18: Stuttering\n"
+                    ),
+                },
+                "did not produce expected ClientPull cycle",
+            ),
+            (
+                "stuttering_after_deliver_subscription",
+                {
+                    "rc": 13,
+                    "stdout": (
+                        "Error: Temporal properties were violated.\n"
+                        "State 1: <Initial predicate>\n"
+                        "State 17: <DeliverSubscription line 603, col 5 to line 619, col 76 of module RxDBReplicationProtocol>\n"
+                        "State 18: Stuttering\n"
+                    ),
+                },
+                "did not produce expected ClientPull cycle",
+            ),
             (
                 "wrong_rc_invariant_12",
                 {

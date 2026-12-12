@@ -26,7 +26,7 @@
 
     <ItemGroup>
         <PackageReference Include="FluentAssertions" Version="7.2.2" />
-        <PackageReference Include="GraphQlClientGenerator" Version="0.9.24" />
+        <PackageReference Include="GraphQlClientGenerator" Version="0.9.32" />
         <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="8.0.34" />
         <PackageReference Include="coverlet.collector" Version="8.0.1">
             <PrivateAssets>all</PrivateAssets>

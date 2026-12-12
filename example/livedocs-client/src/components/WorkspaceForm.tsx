@@ -28,6 +28,7 @@ const WorkspaceForm: React.FC<WorkspaceFormProps> = ({ workspace, onSubmit, onCa
   } = useForm<Omit<Workspace, 'id' | 'updatedAt' | 'isDeleted'>>({
     defaultValues: {
       name: workspace?.name ?? '',
+      topics: workspace?.topics ?? [],
     },
     mode: 'onChange',
   });
@@ -35,11 +36,12 @@ const WorkspaceForm: React.FC<WorkspaceFormProps> = ({ workspace, onSubmit, onCa
   useEffect(() => {
     reset({
       name: workspace?.name ?? '',
+      topics: workspace?.topics ?? [],
     });
   }, [workspace, reset]);
 
   const onSubmitForm = handleSubmit((data) => {
-    onSubmit(data);
+    onSubmit({ ...data, topics: data.topics ?? workspace?.topics ?? [] });
   });
 
   const formContent = (

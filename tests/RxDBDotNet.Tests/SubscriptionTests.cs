@@ -194,6 +194,7 @@ public class SubscriptionTests : IAsyncLifetime
 
         var workspace = await TestContext.CreateWorkspaceAsync(TestContext.CancellationToken);
         var workspaceAdmin = await TestContext.CreateUserAsync(workspace, UserRole.WorkspaceAdmin, TestContext.CancellationToken);
+        var systemAdmin = await TestContext.CreateUserAsync(workspace, UserRole.SystemAdmin, TestContext.CancellationToken);
 
         await using var subscriptionClient = await TestContext.Factory.CreateGraphQLSubscriptionClientAsync(TestContext.CancellationToken, bearerToken: workspaceAdmin.JwtAccessToken);
 
@@ -241,8 +242,10 @@ public class SubscriptionTests : IAsyncLifetime
             .WithErrors(new PushWorkspaceErrorQueryBuilderGql().WithAuthenticationErrorFragment(
                 new AuthenticationErrorQueryBuilderGql().WithAllFields())), pushWorkspaceInputGql);
 
-        // Act
-        await TestContext.HttpClient.PostGqlMutationAsync(createWorkspace, TestContext.CancellationToken, workspaceAdmin.JwtAccessToken);
+        // Act: an authorized actor creates a workspace while the unauthorized subscriber listens.
+        var pushResponse = await TestContext.HttpClient.PostGqlMutationAsync(createWorkspace, TestContext.CancellationToken, systemAdmin.JwtAccessToken);
+        pushResponse.Errors.Should().BeNullOrEmpty();
+        pushResponse.Data.PushWorkspace?.Errors.Should().BeNullOrEmpty();
 
         // Assert
         var subscriptionResponses = await subscriptionTask;

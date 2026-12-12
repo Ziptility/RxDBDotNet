@@ -28,6 +28,7 @@ using Microsoft.Extensions.Hosting;
 using RxDBDotNet.Configuration;
 using RxDBDotNet.Documents;
 using RxDBDotNet.Extensions;
+using RxDBDotNet.Resolvers;
 using RxDBDotNet.Security;
 using RxDBDotNet.Services;
 using StackExchange.Redis;
@@ -136,6 +137,23 @@ public class TestScenarioBuilder
         where TDocument : class, IReplicatedDocument
     {
         _configureReplicatedDocuments[typeof(TDocument)] = builder => builder.AddReplicatedDocument(configure);
+        return this;
+    }
+
+    /// <summary>
+    /// Configures options for a specific document type with a custom subscription resolver.
+    /// </summary>
+    /// <typeparam name="TDocument">The type of the document.</typeparam>
+    /// <typeparam name="TSubscriptionResolver">The custom subscription resolver type.</typeparam>
+    /// <param name="configure">An action to configure replication options.</param>
+    /// <returns>The current <see cref="TestScenarioBuilder"/> instance.</returns>
+    public TestScenarioBuilder ConfigureReplicatedDocument<TDocument, TSubscriptionResolver>(
+        Action<DocumentOptions<TDocument>>? configure = null)
+        where TDocument : class, IReplicatedDocument
+        where TSubscriptionResolver : SubscriptionResolver<TDocument>
+    {
+        _configureReplicatedDocuments[typeof(TDocument)] =
+            builder => builder.AddReplicatedDocument<TDocument, TSubscriptionResolver>(configure);
         return this;
     }
 

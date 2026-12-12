@@ -25,6 +25,7 @@
     </Target>
 
     <ItemGroup>
+        <PackageReference Include="CsCheck" Version="4.9.1" />
         <PackageReference Include="FluentAssertions" Version="7.2.2" />
         <PackageReference Include="GraphQlClientGenerator" Version="0.9.24" />
         <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="8.0.34" />

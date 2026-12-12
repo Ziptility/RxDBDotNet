@@ -223,6 +223,7 @@ public sealed class SubscriptionTopicFilteringTests
             .AddReplication()
             .AddReplicatedDocument<TenantStreamDocument>()
             .AddInMemorySubscriptions();
+        var readiness = ReadinessSignalingTopicEventReceiver.Decorate(services, expectedSubscribers: 2);
 
         await using var provider = services.BuildServiceProvider();
         var executor = await provider.GetRequestExecutorAsync();
@@ -279,6 +280,7 @@ public sealed class SubscriptionTopicFilteringTests
         var nextT1 = enumT1.MoveNextAsync().AsTask();
         var nextT2 = enumT2.MoveNextAsync().AsTask();
 
+        await readiness.WaitAllSubscribedAsync(cts.Token);
         await eventSender.SendAsync($"Stream_{nameof(TenantStreamDocument)}", sharedBulk, cts.Token);
 
         (await nextT1).Should().BeTrue();
@@ -350,7 +352,7 @@ public sealed class SubscriptionTopicFilteringTests
                 subscriberTasks[i] = Task.Run(async () =>
                 {
                     await startGate.Task;
-                    var signalingReceiver = new ReadinessSignalingReceiver(eventReceiver, readiness);
+                    var signalingReceiver = new ReadinessSignalingTopicEventReceiver(eventReceiver, readiness);
                     await using var enumerator = resolver
                         .DocumentChangedStream(signalingReceiver, [subscribedTopic], context, roundCts.Token)
                         .GetAsyncEnumerator(roundCts.Token);
@@ -515,30 +517,5 @@ public sealed class SubscriptionTopicFilteringTests
         public bool AreDocumentsEqual(TenantStreamDocument document1, TenantStreamDocument document2) => document1.Id == document2.Id;
 
         public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-    }
-
-    private sealed class ReadinessSignalingReceiver(
-        ITopicEventReceiver inner,
-        SubscriptionReadinessTracker readiness) : ITopicEventReceiver
-    {
-        public async ValueTask<ISourceStream<TMessage>> SubscribeAsync<TMessage>(
-            string topicName,
-            CancellationToken cancellationToken = default)
-        {
-            var stream = await inner.SubscribeAsync<TMessage>(topicName, cancellationToken);
-            readiness.SignalSubscribed();
-            return stream;
-        }
-
-        public async ValueTask<ISourceStream<TMessage>> SubscribeAsync<TMessage>(
-            string topicName,
-            int? bufferCapacity,
-            TopicBufferFullMode? bufferFullMode,
-            CancellationToken cancellationToken = default)
-        {
-            var stream = await inner.SubscribeAsync<TMessage>(topicName, bufferCapacity, bufferFullMode, cancellationToken);
-            readiness.SignalSubscribed();
-            return stream;
-        }
     }
 }

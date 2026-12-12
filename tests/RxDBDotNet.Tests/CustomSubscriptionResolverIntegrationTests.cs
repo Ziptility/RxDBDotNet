@@ -94,6 +94,7 @@ public sealed class CustomSubscriptionResolverIntegrationTests : IAsyncLifetime
             .AddReplication()
             .AddReplicatedDocument<TenantStreamDocument, ProjectingTenantSubscriptionResolver>()
             .AddInMemorySubscriptions();
+        var readiness = ReadinessSignalingTopicEventReceiver.Decorate(services, expectedSubscribers: 2);
 
         await using var provider = services.BuildServiceProvider();
         var executor = await provider.GetRequestExecutorAsync();
@@ -140,6 +141,7 @@ public sealed class CustomSubscriptionResolverIntegrationTests : IAsyncLifetime
         var nextA = enumA.MoveNextAsync().AsTask();
         var nextB = enumB.MoveNextAsync().AsTask();
 
+        await readiness.WaitAllSubscribedAsync(cts.Token);
         await eventSender.SendAsync($"Stream_{nameof(TenantStreamDocument)}", sharedBulk, cts.Token);
 
         (await nextA).Should().BeTrue();
@@ -182,6 +184,7 @@ public sealed class CustomSubscriptionResolverIntegrationTests : IAsyncLifetime
             .AddReplication()
             .AddReplicatedDocument<TenantStreamDocument, ThrowingFilterSubscriptionResolver>()
             .AddInMemorySubscriptions();
+        var readiness = ReadinessSignalingTopicEventReceiver.Decorate(services, expectedSubscribers: 1);
 
         await using var provider = services.BuildServiceProvider();
         var executor = await provider.GetRequestExecutorAsync();
@@ -204,6 +207,7 @@ public sealed class CustomSubscriptionResolverIntegrationTests : IAsyncLifetime
         await using var enumerator = stream.ReadResultsAsync().GetAsyncEnumerator(cts.Token);
         var nextTask = enumerator.MoveNextAsync().AsTask();
 
+        await readiness.WaitAllSubscribedAsync(cts.Token);
         await publisher.PublishDocumentChangedEventAsync(sensitiveDoc, cts.Token);
 
         var observedError = false;

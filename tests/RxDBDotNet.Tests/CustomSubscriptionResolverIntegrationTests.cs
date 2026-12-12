@@ -266,9 +266,7 @@ public sealed class CustomSubscriptionResolverIntegrationTests : IAsyncLifetime
         var collectTaskA = CollectTenantEventsAsync(clientA, expectedCount: 2, TimeSpan.FromSeconds(5), _testContext.CancellationToken);
         var collectTaskB = CollectTenantEventsAsync(clientB, expectedCount: 1, TimeSpan.FromSeconds(5), _testContext.CancellationToken);
 
-        // Wait until both subscribers have entered the custom subscription resolver, plus a short Redis SUBSCRIBE settle.
         await readiness.WaitAllSubscribedAsync(_testContext.CancellationToken);
-        await Task.Delay(300, _testContext.CancellationToken);
 
         var docA1Id = Guid.NewGuid();
         var docB1Id = Guid.NewGuid();

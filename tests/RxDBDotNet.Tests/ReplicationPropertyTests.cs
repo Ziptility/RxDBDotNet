@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -495,10 +496,9 @@ public sealed partial class ReplicationPropertyTests
 
                 var snapshotBefore = scenario.InitialDocs.ToDictionary(
                     d => d.Id,
-                    d => (d.Title, d.UpdatedAt, d.IsDeleted));
+                    d => new ExpectedDocState(d.Id, d.Title, d.Scope, d.IsDeleted, d.UpdatedAt));
 
-                var availableExisting = new Queue<PropertyDoc>(scenario.InitialDocs);
-                var pushRows = BuildPushRows(scenario.Rows, availableExisting, out var oracle);
+                var pushRows = BuildPushRows(scenario.Rows, scenario.InitialDocs, snapshotBefore, out var oracle);
 
                 var hasReadA = (scenario.PermissionMask & (1 << 0)) != 0;
                 var hasReadB = (scenario.PermissionMask & (1 << 1)) != 0;
@@ -514,7 +514,9 @@ public sealed partial class ReplicationPropertyTests
                     hasReadA, hasReadB, hasCreateA, hasCreateB, hasUpdateA, hasUpdateB, hasDeleteA, hasDeleteB);
 
                 // Act: execute pushPropertyDoc through the real HotChocolate MutationResolver pipeline.
+                var beforePushUtc = DateTimeOffset.UtcNow;
                 var (rawJson, json) = await ExecutePushPropertyDocAsync(executor, pushRows, principal);
+                var afterPushUtc = DateTimeOffset.UtcNow;
                 using var jsonDoc = json;
 
                 jsonDoc.RootElement.TryGetProperty("errors", out _).Should().BeFalse(rawJson);
@@ -551,7 +553,7 @@ public sealed partial class ReplicationPropertyTests
                         rawJson.Should().NotContain(initial.Title, "stored document fields must never leak");
                     }
 
-                    AssertStoreUnchanged(store, snapshotBefore);
+                    AssertStoreMatches(store, snapshotBefore, beforePushUtc, afterPushUtc);
                     return;
                 }
 
@@ -561,13 +563,14 @@ public sealed partial class ReplicationPropertyTests
                     sawNullOrEmptyBatch++;
                     errorsEl.ValueKind.Should().Be(JsonValueKind.Null);
                     conflictsEl.GetArrayLength().Should().Be(0);
+                    store.GetDocumentByIdCalls.Should().Be(0);
                     store.TotalMutatingCalls.Should().Be(0);
-                    AssertStoreUnchanged(store, snapshotBefore);
+                    AssertStoreMatches(store, snapshotBefore, beforePushUtc, afterPushUtc);
                     return;
                 }
 
                 // 3. Single-conflict whole-batch abort: any conflict returns conflicts and executes ZERO writes.
-                if (oracle.ExpectedConflictCount > 0)
+                if (oracle.ExpectedConflicts.Count > 0)
                 {
                     if (oracle.RequiresCreate || oracle.RequiresUpdate || oracle.RequiresDelete)
                     {
@@ -575,9 +578,15 @@ public sealed partial class ReplicationPropertyTests
                     }
 
                     errorsEl.ValueKind.Should().Be(JsonValueKind.Null);
-                    conflictsEl.GetArrayLength().Should().Be(oracle.ExpectedConflictCount);
+                    var actualConflicts = conflictsEl.EnumerateArray()
+                        .Select(c => new ExpectedConflict(
+                            c.GetProperty("id").GetGuid(),
+                            c.GetProperty("title").GetString()!,
+                            c.GetProperty("isDeleted").GetBoolean()))
+                        .ToList();
+                    actualConflicts.Should().Equal(oracle.ExpectedConflicts);
                     store.TotalMutatingCalls.Should().Be(0, "any conflict must abort all writes in the batch");
-                    AssertStoreUnchanged(store, snapshotBefore);
+                    AssertStoreMatches(store, snapshotBefore, beforePushUtc, afterPushUtc);
                     return;
                 }
 
@@ -617,7 +626,7 @@ public sealed partial class ReplicationPropertyTests
 
                     AssertMappedError(conflictsEl, errorsEl, expectedError);
                     store.TotalMutatingCalls.Should().Be(0, "NoPartialBatchWrite: unauthorized write must execute zero service mutations");
-                    AssertStoreUnchanged(store, snapshotBefore);
+                    AssertStoreMatches(store, snapshotBefore, beforePushUtc, afterPushUtc);
                     return;
                 }
 
@@ -629,6 +638,7 @@ public sealed partial class ReplicationPropertyTests
                 store.UpdateCalls.Should().Be(oracle.ExpectedUpdates);
                 store.DeleteCalls.Should().Be(oracle.ExpectedDeletes);
                 store.SaveChangesCalls.Should().Be(1);
+                AssertStoreMatches(store, oracle.ExpectedPostCommitStore, beforePushUtc, afterPushUtc);
             },
             seed: "000000000105",
             iter: 250,
@@ -784,25 +794,31 @@ public sealed partial class ReplicationPropertyTests
 
     private static List<object?>? BuildPushRows(
         RowKind[]? rowKinds,
-        Queue<PropertyDoc> availableExisting,
+        PropertyDoc[] initialDocs,
+        Dictionary<Guid, ExpectedDocState> snapshotBefore,
         out BatchOracle oracle)
     {
         var nonNullRows = 0;
         var creates = 0;
         var updates = 0;
         var deletes = 0;
-        var conflicts = 0;
+        var expectedConflicts = new List<ExpectedConflict>();
+        var expectedPostCommitStore = new Dictionary<Guid, ExpectedDocState>(snapshotBefore);
 
         if (rowKinds == null)
         {
-            oracle = new BatchOracle(0, 0, 0, 0, 0);
+            oracle = new BatchOracle(0, 0, 0, 0, expectedConflicts, expectedPostCommitStore);
             return null;
         }
 
+        var availableExisting = new Queue<PropertyDoc>(initialDocs);
+        var usedIds = new HashSet<Guid>(initialDocs.Select(d => d.Id));
+        var idCounter = 0;
         var rows = new List<object?>(rowKinds.Length);
-        foreach (var kind in rowKinds)
+
+        for (var rowIndex = 0; rowIndex < rowKinds.Length; rowIndex++)
         {
-            switch (kind)
+            switch (rowKinds[rowIndex])
             {
                 case RowKind.NullRow:
                     rows.Add(null);
@@ -811,21 +827,24 @@ public sealed partial class ReplicationPropertyTests
                 case RowKind.CleanCreate:
                     nonNullRows++;
                     creates++;
-                    rows.Add(MakeRow(null, Guid.NewGuid(), $"created-{Guid.NewGuid():N}", new DateTimeOffset(2026, 4, 16, 12, 1, 0, TimeSpan.Zero), false));
+                    AddCleanCreateRow(rows, expectedPostCommitStore, usedIds, ref idCounter, rowIndex);
                     break;
 
                 case RowKind.ConflictCreateOnExisting:
                     if (availableExisting.TryDequeue(out var existingForCreateConflict))
                     {
                         nonNullRows++;
-                        conflicts++;
+                        expectedConflicts.Add(new ExpectedConflict(
+                            existingForCreateConflict.Id,
+                            existingForCreateConflict.Title,
+                            existingForCreateConflict.IsDeleted));
                         rows.Add(MakeRow(null, existingForCreateConflict.Id, "probe-title", new DateTimeOffset(2026, 4, 16, 12, 1, 0, TimeSpan.Zero), false));
                     }
                     else
                     {
                         nonNullRows++;
                         creates++;
-                        rows.Add(MakeRow(null, Guid.NewGuid(), $"created-{Guid.NewGuid():N}", new DateTimeOffset(2026, 4, 16, 12, 1, 0, TimeSpan.Zero), false));
+                        AddCleanCreateRow(rows, expectedPostCommitStore, usedIds, ref idCounter, rowIndex);
                     }
 
                     break;
@@ -835,13 +854,20 @@ public sealed partial class ReplicationPropertyTests
                     {
                         nonNullRows++;
                         updates++;
-                        rows.Add(MakeRow(existingForUpdate, existingForUpdate.Id, $"updated-{Guid.NewGuid():N}", existingForUpdate.UpdatedAt, false));
+                        var updatedTitle = $"updated-{rowIndex}-{existingForUpdate.Id:N}";
+                        expectedPostCommitStore[existingForUpdate.Id] = new ExpectedDocState(
+                            existingForUpdate.Id,
+                            updatedTitle,
+                            "scope-a",
+                            false,
+                            ExactUpdatedAt: null);
+                        rows.Add(MakeRow(existingForUpdate, existingForUpdate.Id, updatedTitle, existingForUpdate.UpdatedAt, false));
                     }
                     else
                     {
                         nonNullRows++;
                         creates++;
-                        rows.Add(MakeRow(null, Guid.NewGuid(), $"created-{Guid.NewGuid():N}", new DateTimeOffset(2026, 4, 16, 12, 1, 0, TimeSpan.Zero), false));
+                        AddCleanCreateRow(rows, expectedPostCommitStore, usedIds, ref idCounter, rowIndex);
                     }
 
                     break;
@@ -851,13 +877,19 @@ public sealed partial class ReplicationPropertyTests
                     {
                         nonNullRows++;
                         deletes++;
+                        expectedPostCommitStore[existingForDelete.Id] = new ExpectedDocState(
+                            existingForDelete.Id,
+                            existingForDelete.Title,
+                            "scope-a",
+                            true,
+                            ExactUpdatedAt: null);
                         rows.Add(MakeRow(existingForDelete, existingForDelete.Id, existingForDelete.Title, existingForDelete.UpdatedAt, true));
                     }
                     else
                     {
                         nonNullRows++;
                         creates++;
-                        rows.Add(MakeRow(null, Guid.NewGuid(), $"created-{Guid.NewGuid():N}", new DateTimeOffset(2026, 4, 16, 12, 1, 0, TimeSpan.Zero), false));
+                        AddCleanCreateRow(rows, expectedPostCommitStore, usedIds, ref idCounter, rowIndex);
                     }
 
                     break;
@@ -866,7 +898,10 @@ public sealed partial class ReplicationPropertyTests
                     if (availableExisting.TryDequeue(out var existingForStale))
                     {
                         nonNullRows++;
-                        conflicts++;
+                        expectedConflicts.Add(new ExpectedConflict(
+                            existingForStale.Id,
+                            existingForStale.Title,
+                            existingForStale.IsDeleted));
                         var staleMaster = new PropertyDoc
                         {
                             Id = existingForStale.Id,
@@ -881,8 +916,7 @@ public sealed partial class ReplicationPropertyTests
                     else
                     {
                         nonNullRows++;
-                        conflicts++;
-                        var ghostId = Guid.NewGuid();
+                        var ghostId = NextDeterministicId(ref idCounter, usedIds);
                         var ghostMaster = new PropertyDoc
                         {
                             Id = ghostId,
@@ -892,6 +926,7 @@ public sealed partial class ReplicationPropertyTests
                             IsDeleted = false,
                             Topics = ["scope-a"],
                         };
+                        expectedConflicts.Add(new ExpectedConflict(ghostMaster.Id, ghostMaster.Title, ghostMaster.IsDeleted));
                         rows.Add(MakeRow(ghostMaster, ghostId, "client-edit", ghostMaster.UpdatedAt, false));
                     }
 
@@ -899,8 +934,7 @@ public sealed partial class ReplicationPropertyTests
 
                 case RowKind.NonExistentMasterConflict:
                     nonNullRows++;
-                    conflicts++;
-                    var missingId = Guid.NewGuid();
+                    var missingId = NextDeterministicId(ref idCounter, usedIds);
                     var missingMaster = new PropertyDoc
                     {
                         Id = missingId,
@@ -910,13 +944,50 @@ public sealed partial class ReplicationPropertyTests
                         IsDeleted = false,
                         Topics = ["scope-a"],
                     };
+                    expectedConflicts.Add(new ExpectedConflict(missingMaster.Id, missingMaster.Title, missingMaster.IsDeleted));
                     rows.Add(MakeRow(missingMaster, missingId, "client-new", missingMaster.UpdatedAt, false));
                     break;
             }
         }
 
-        oracle = new BatchOracle(nonNullRows, creates, updates, deletes, conflicts);
+        oracle = new BatchOracle(nonNullRows, creates, updates, deletes, expectedConflicts, expectedPostCommitStore);
         return rows;
+    }
+
+    private static void AddCleanCreateRow(
+        List<object?> rows,
+        Dictionary<Guid, ExpectedDocState> expectedPostCommitStore,
+        HashSet<Guid> usedIds,
+        ref int idCounter,
+        int rowIndex)
+    {
+        var createdId = NextDeterministicId(ref idCounter, usedIds);
+        var createdTitle = $"created-{rowIndex}-{createdId:N}";
+        expectedPostCommitStore[createdId] = new ExpectedDocState(
+            createdId,
+            createdTitle,
+            "scope-a",
+            false,
+            ExactUpdatedAt: null);
+        rows.Add(MakeRow(null, createdId, createdTitle, new DateTimeOffset(2026, 4, 16, 12, 1, 0, TimeSpan.Zero), false));
+    }
+
+    private static Guid NextDeterministicId(ref int counter, HashSet<Guid> usedIds)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        bytes[0] = 0x10;
+        bytes[1] = 0x50;
+
+        while (true)
+        {
+            counter++;
+            BinaryPrimitives.WriteInt32BigEndian(bytes[12..], counter);
+            var candidate = new Guid(bytes);
+            if (usedIds.Add(candidate))
+            {
+                return candidate;
+            }
+        }
     }
 
     private static Dictionary<string, object?> MakeRow(
@@ -989,19 +1060,31 @@ public sealed partial class ReplicationPropertyTests
         errorsEl[0].GetProperty("__typename").GetString().Should().Be(expectedTypename);
     }
 
-    private static void AssertStoreUnchanged(
+    private static void AssertStoreMatches(
         MutablePropertyDocStore store,
-        Dictionary<Guid, (string Title, DateTimeOffset UpdatedAt, bool IsDeleted)> before)
+        IReadOnlyDictionary<Guid, ExpectedDocState> expectedStore,
+        DateTimeOffset beforePushUtc,
+        DateTimeOffset afterPushUtc)
     {
         var current = store.Snapshot();
-        current.Should().HaveCount(before.Count);
-        foreach (var (id, expected) in before)
+        current.Should().HaveCount(expectedStore.Count);
+        foreach (var (id, expected) in expectedStore)
         {
             current.Should().ContainKey(id);
             var actual = current[id];
+            actual.Id.Should().Be(expected.Id);
             actual.Title.Should().Be(expected.Title);
-            actual.UpdatedAt.Should().Be(expected.UpdatedAt);
+            actual.Scope.Should().Be(expected.Scope);
             actual.IsDeleted.Should().Be(expected.IsDeleted);
+            if (expected.ExactUpdatedAt.HasValue)
+            {
+                actual.UpdatedAt.Should().Be(expected.ExactUpdatedAt.Value);
+            }
+            else
+            {
+                actual.UpdatedAt.Offset.Should().Be(TimeSpan.Zero);
+                actual.UpdatedAt.Should().BeOnOrAfter(beforePushUtc).And.BeOnOrBefore(afterPushUtc);
+            }
         }
     }
 
@@ -1024,12 +1107,25 @@ public sealed partial class ReplicationPropertyTests
         NonExistentMasterConflict = 6,
     }
 
+    private sealed record ExpectedConflict(
+        Guid Id,
+        string Title,
+        bool IsDeleted);
+
+    private sealed record ExpectedDocState(
+        Guid Id,
+        string Title,
+        string Scope,
+        bool IsDeleted,
+        DateTimeOffset? ExactUpdatedAt);
+
     private sealed record BatchOracle(
         int NonNullRowCount,
         int ExpectedCreates,
         int ExpectedUpdates,
         int ExpectedDeletes,
-        int ExpectedConflictCount)
+        IReadOnlyList<ExpectedConflict> ExpectedConflicts,
+        IReadOnlyDictionary<Guid, ExpectedDocState> ExpectedPostCommitStore)
     {
         public bool RequiresCreate => ExpectedCreates > 0;
 

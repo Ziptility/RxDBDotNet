@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using HotChocolate;
+using HotChocolate.Execution;
 using HotChocolate.Resolvers;
 using HotChocolate.Subscriptions;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,22 +24,20 @@ public sealed class LiveRedisTenantSubscriptionResolver : SubscriptionResolver<T
     {
         var tenantId = context.GetUser()?.FindFirst("tenant_id")?.Value;
         var readiness = context.Services.GetRequiredService<SubscriptionReadinessTracker>();
+        var signalingReceiver = new ReadinessSignalingTopicEventReceiver(eventReceiver, readiness);
 
-        return StreamForTenantAsync(eventReceiver, topics, context, tenantId, readiness, cancellationToken);
+        return FilterForTenantAsync(
+            base.DocumentChangedStream(signalingReceiver, topics, context, cancellationToken),
+            tenantId,
+            cancellationToken);
     }
 
-    private async IAsyncEnumerable<DocumentPullBulk<TenantStreamDocument>> StreamForTenantAsync(
-        ITopicEventReceiver eventReceiver,
-        List<string>? topics,
-        IResolverContext context,
+    private static async IAsyncEnumerable<DocumentPullBulk<TenantStreamDocument>> FilterForTenantAsync(
+        IAsyncEnumerable<DocumentPullBulk<TenantStreamDocument>> source,
         string? allowedTenantId,
-        SubscriptionReadinessTracker readiness,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        readiness.SignalSubscribed();
-
-        await foreach (var bulk in base.DocumentChangedStream(eventReceiver, topics, context, cancellationToken)
-                           .WithCancellation(cancellationToken))
+        await foreach (var bulk in source.WithCancellation(cancellationToken))
         {
             var matching = bulk.Documents
                 .Where(d => string.Equals(d.TenantId, allowedTenantId, StringComparison.Ordinal))
@@ -52,6 +51,31 @@ public sealed class LiveRedisTenantSubscriptionResolver : SubscriptionResolver<T
                     Checkpoint = bulk.Checkpoint,
                 };
             }
+        }
+    }
+
+    private sealed class ReadinessSignalingTopicEventReceiver(
+        ITopicEventReceiver inner,
+        SubscriptionReadinessTracker readiness) : ITopicEventReceiver
+    {
+        public async ValueTask<ISourceStream<TMessage>> SubscribeAsync<TMessage>(
+            string topicName,
+            CancellationToken cancellationToken = default)
+        {
+            var stream = await inner.SubscribeAsync<TMessage>(topicName, cancellationToken);
+            readiness.SignalSubscribed();
+            return stream;
+        }
+
+        public async ValueTask<ISourceStream<TMessage>> SubscribeAsync<TMessage>(
+            string topicName,
+            int? bufferCapacity,
+            TopicBufferFullMode? bufferFullMode,
+            CancellationToken cancellationToken = default)
+        {
+            var stream = await inner.SubscribeAsync<TMessage>(topicName, bufferCapacity, bufferFullMode, cancellationToken);
+            readiness.SignalSubscribed();
+            return stream;
         }
     }
 }

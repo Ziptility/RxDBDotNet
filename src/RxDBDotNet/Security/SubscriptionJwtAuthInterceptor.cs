@@ -236,10 +236,9 @@ public class SubscriptionJwtAuthInterceptor : DefaultSocketSessionInterceptor
             }
 
             _logger.LogWarning(
-                "Token validation failed for scheme {Scheme}. Error: {Error}. Exception details: {@Exception}",
-                scheme,
-                tokenValidationResult.Exception?.Message,
-                tokenValidationResult.Exception);
+                tokenValidationResult.Exception,
+                "Token validation failed for scheme {Scheme}.",
+                scheme);
 
             return null;
         }
@@ -295,7 +294,7 @@ public class SubscriptionJwtAuthInterceptor : DefaultSocketSessionInterceptor
 
                 _logger.LogInformation("OpenID Connect configuration retrieved and validation parameters updated");
                 _logger.LogDebug("Updated configuration - Keys: {KeyCount}, Issuer: {Issuer}",
-                    validationParameters.IssuerSigningKeys?.Count() ?? 0,
+                    config.SigningKeys.Count,
                     validationParameters.ValidIssuer);
             }
             catch (Exception ex)

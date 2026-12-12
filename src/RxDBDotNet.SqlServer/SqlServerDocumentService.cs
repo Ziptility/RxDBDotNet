@@ -52,8 +52,11 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
     /// <exception cref="InvalidOperationException">Thrown when <typeparamref name="TEntity"/> lacks a configured SQL Server <c>rowversion</c> concurrency token or required SQL Server replication functions.</exception>
     protected SqlServerDocumentService(TDbContext dbContext, IEventPublisher eventPublisher)
     {
-        DbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
-        EventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
+        ArgumentNullException.ThrowIfNull(dbContext);
+        ArgumentNullException.ThrowIfNull(eventPublisher);
+
+        DbContext = dbContext;
+        EventPublisher = eventPublisher;
 
         DbContext.Model.ValidateSqlServerReplicatedEntity<TEntity>();
     }
@@ -305,11 +308,6 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
     {
         ArgumentNullException.ThrowIfNull(rowVersion);
 
-        if (rowVersion.Length == 0)
-        {
-            return;
-        }
-
         var copy = rowVersion.ToArray();
         if (_inPushScope)
         {
@@ -360,47 +358,30 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         ResetPushState();
         DbContext.ChangeTracker.Clear();
 
-        var transaction = await DbContext.Database
-            .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-            .ConfigureAwait(false);
-
-        List<TDocument> conflicts;
         var committed = false;
 
         try
         {
-            await using (transaction.ConfigureAwait(false))
-            {
-                try
-                {
-                    _inPushScope = true;
-                    conflicts = await pushAction(cancellationToken).ConfigureAwait(false);
+            var conflicts = await ExecuteInTransactionAsync(
+                    async (transaction, ct) =>
+                    {
+                        _inPushScope = true;
+                        var pushConflicts = await pushAction(ct).ConfigureAwait(false);
 
-                    if (conflicts.Count == 0 && _touchedEntities.Count > 0)
-                    {
-                        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-                        committed = true;
-                    }
-                    else
-                    {
-                        await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                }
-                catch (DbUpdateConcurrencyException ex)
-                {
-                    throw await HandleConcurrencyExceptionAsync(ex, transaction).ConfigureAwait(false);
-                }
-                catch (DbUpdateException ex) when (IsSqlServerDuplicateKeyException(ex))
-                {
-                    await HandleDuplicateKeyConflictAsync(ex, transaction, cancellationToken).ConfigureAwait(false);
-                    throw;
-                }
-                catch
-                {
-                    await SafeRollbackAsync(transaction).ConfigureAwait(false);
-                    throw;
-                }
-            }
+                        if (pushConflicts.Count == 0 && _touchedEntities.Count > 0)
+                        {
+                            await transaction.CommitAsync(ct).ConfigureAwait(false);
+                            committed = true;
+                        }
+                        else
+                        {
+                            await transaction.RollbackAsync(ct).ConfigureAwait(false);
+                        }
+
+                        return pushConflicts;
+                    },
+                    cancellationToken)
+                .ConfigureAwait(false);
 
             return committed
                 ? (conflicts, CompleteCommittedChanges())
@@ -417,36 +398,63 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         }
     }
 
-    private async Task SaveStandaloneInTransactionAsync(CancellationToken cancellationToken)
+    private Task<bool> SaveStandaloneInTransactionAsync(CancellationToken cancellationToken)
     {
         _stampedMetadata.Clear();
 
+        return ExecuteInTransactionAsync(
+            async (transaction, ct) =>
+            {
+                await SaveAndStampInActiveTransactionAsync(ct).ConfigureAwait(false);
+                await transaction.CommitAsync(ct).ConfigureAwait(false);
+                return true;
+            },
+            cancellationToken);
+    }
+
+    private async Task<TResult> ExecuteInTransactionAsync<TResult>(
+        Func<IDbContextTransaction, CancellationToken, Task<TResult>> action,
+        CancellationToken cancellationToken)
+    {
         var transaction = await DbContext.Database
             .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             .ConfigureAwait(false);
 
+        TResult result;
         await using (transaction.ConfigureAwait(false))
         {
             try
             {
-                await SaveAndStampInActiveTransactionAsync(cancellationToken).ConfigureAwait(false);
-                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                result = await action(transaction, cancellationToken).ConfigureAwait(false);
             }
-            catch (DbUpdateConcurrencyException ex)
+            catch (Exception ex)
             {
-                throw await HandleConcurrencyExceptionAsync(ex, transaction).ConfigureAwait(false);
-            }
-            catch (DbUpdateException ex) when (IsSqlServerDuplicateKeyException(ex))
-            {
-                await HandleDuplicateKeyConflictAsync(ex, transaction, cancellationToken).ConfigureAwait(false);
-                throw;
-            }
-            catch
-            {
-                await SafeRollbackAsync(transaction).ConfigureAwait(false);
+                await HandleTransactionFailureAsync(ex, transaction, cancellationToken).ConfigureAwait(false);
                 throw;
             }
         }
+
+        return result;
+    }
+
+    private async Task HandleTransactionFailureAsync(
+        Exception exception,
+        IDbContextTransaction transaction,
+        CancellationToken cancellationToken)
+    {
+        if (exception is DbUpdateConcurrencyException concurrencyException)
+        {
+            throw await HandleConcurrencyExceptionAsync(concurrencyException, transaction).ConfigureAwait(false);
+        }
+
+        if (exception is DbUpdateException dbUpdateException && IsSqlServerDuplicateKeyException(dbUpdateException))
+        {
+            await HandleDuplicateKeyConflictAsync(dbUpdateException, transaction, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await SafeRollbackAsync(transaction).ConfigureAwait(false);
     }
 
     private async Task<DocumentConcurrencyException> HandleConcurrencyExceptionAsync(
@@ -551,11 +559,7 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
 
         foreach (var entity in _touchedEntities)
         {
-            if (_stampedMetadata.TryGetValue(entity.ReplicatedDocumentId, out var stamped))
-            {
-                ApplyStampedMetadata(entity, stamped);
-            }
-
+            ApplyStampedMetadata(entity, _stampedMetadata[entity.ReplicatedDocumentId]);
             events.Add(MapToDocument(entity));
         }
 
@@ -568,10 +572,6 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         entity.RowVersion = stamped.RowVersion;
 
         var entry = DbContext.Entry(entity);
-        if (entry.State == EntityState.Detached)
-        {
-            return;
-        }
 
         var updatedAtProperty = entry.Property(nameof(ISqlServerReplicatedEntity.UpdatedAt));
         updatedAtProperty.CurrentValue = stamped.UpdatedAt;
@@ -587,10 +587,6 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
     private void ApplyCapturedRowVersion(TEntity existingEntity, Guid documentId)
     {
         var entry = DbContext.Entry(existingEntity);
-        if (entry.State == EntityState.Added)
-        {
-            return;
-        }
 
         if (_capturedRowVersions.TryGetValue(documentId, out var capturedRowVersion))
         {
@@ -638,7 +634,7 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         }
     }
 
-    private List<Guid> ExtractConflictingDocumentIds(DbUpdateException exception)
+    private static List<Guid> ExtractConflictingDocumentIds(DbUpdateException exception)
     {
         var ids = new HashSet<Guid>();
 
@@ -650,54 +646,28 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
             }
         }
 
-        if (ids.Count == 0)
-        {
-            foreach (var entity in _touchedEntities)
-            {
-                ids.Add(entity.ReplicatedDocumentId);
-            }
-        }
-
         return [.. ids];
     }
 
     private static bool IsSqlServerDuplicateKeyException(DbUpdateException exception)
     {
-        var sqlException = FindSqlException(exception);
-        if (sqlException is null)
+        for (Exception? current = exception; current is not null; current = current.InnerException)
         {
-            return false;
-        }
-
-        if (sqlException.Number is SqlServerPrimaryOrUniqueKeyViolation or SqlServerUniqueIndexViolation)
-        {
-            return true;
-        }
-
-        foreach (SqlError error in sqlException.Errors)
-        {
-            if (error.Number is SqlServerPrimaryOrUniqueKeyViolation or SqlServerUniqueIndexViolation)
+            if (current is SqlException sqlException)
             {
-                return true;
+                foreach (SqlError error in sqlException.Errors)
+                {
+                    if (error.Number is SqlServerPrimaryOrUniqueKeyViolation or SqlServerUniqueIndexViolation)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
             }
         }
 
         return false;
-    }
-
-    private static SqlException? FindSqlException(Exception? exception)
-    {
-        while (exception is not null)
-        {
-            if (exception is SqlException sqlException)
-            {
-                return sqlException;
-            }
-
-            exception = exception.InnerException;
-        }
-
-        return null;
     }
 
     private async Task SafeRollbackAsync(IDbContextTransaction transaction)

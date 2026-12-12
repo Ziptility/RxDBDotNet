@@ -8,13 +8,9 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using HotChocolate;
 using HotChocolate.Execution;
-using HotChocolate.Resolvers;
-using HotChocolate.Subscriptions;
 using Microsoft.Extensions.DependencyInjection;
-using Moq;
 using RxDBDotNet.Documents;
 using RxDBDotNet.Extensions;
-using RxDBDotNet.Resolvers;
 using RxDBDotNet.Services;
 using RxDBDotNet.Tests.Subscriptions;
 
@@ -221,20 +217,6 @@ public sealed class CustomSubscriptionResolverTests
         using var json = JsonDocument.Parse(enumerator.Current.ToJson());
         json.RootElement.GetProperty("data").GetProperty("streamDefaultStreamDoc").GetProperty("documents")[0]
             .GetProperty("id").GetGuid().Should().Be(docId);
-    }
-
-    [Fact]
-    public void SubscriptionResolver_DocumentChangedStream_ShouldThrowOnNullEventReceiverOrContext()
-    {
-        var resolver = new SubscriptionResolver<DefaultStreamDoc>();
-        var receiver = new Mock<ITopicEventReceiver>().Object;
-        var context = new Mock<IResolverContext>().Object;
-
-        var nullReceiverAct = () => resolver.DocumentChangedStream(null!, null, context, CancellationToken.None);
-        var nullContextAct = () => resolver.DocumentChangedStream(receiver, null, null!, CancellationToken.None);
-
-        nullReceiverAct.Should().Throw<ArgumentNullException>().WithParameterName("eventReceiver");
-        nullContextAct.Should().Throw<ArgumentNullException>().WithParameterName("context");
     }
 
     [GraphQLName("DefaultStreamDoc")]

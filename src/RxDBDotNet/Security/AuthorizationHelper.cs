@@ -14,9 +14,20 @@ namespace RxDBDotNet.Security;
 /// <summary>
 /// Provides helper methods for authorizing users for specific document operations based on security policies.
 /// </summary>
-/// <param name="authorizationService">The service used to handle authorization checks.</param>
-public sealed class AuthorizationHelper(IAuthorizationService? authorizationService)
+public sealed class AuthorizationHelper
 {
+    private readonly IAuthorizationService _authorizationService;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="AuthorizationHelper"/> class.
+    /// </summary>
+    /// <param name="authorizationService">The service used to handle authorization checks.</param>
+    public AuthorizationHelper(IAuthorizationService authorizationService)
+    {
+        ArgumentNullException.ThrowIfNull(authorizationService);
+        _authorizationService = authorizationService;
+    }
+
     /// <summary>
     /// Authorizes a user for a specific document operation based on provided security options.
     /// Every policy requirement matching the document operation must succeed.
@@ -35,11 +46,6 @@ public sealed class AuthorizationHelper(IAuthorizationService? authorizationServ
         DocumentSecurityOptions<TDocument>? securityOptions) where TDocument : IReplicatedDocument
     {
         ArgumentNullException.ThrowIfNull(documentOperation);
-
-        if (authorizationService == null)
-        {
-            return;
-        }
 
         if (securityOptions == null || securityOptions.PolicyRequirements.Count == 0)
         {
@@ -70,7 +76,7 @@ public sealed class AuthorizationHelper(IAuthorizationService? authorizationServ
 
         foreach (var policy in matchingPolicies)
         {
-            var authorizationResult = await authorizationService.AuthorizeAsync(
+            var authorizationResult = await _authorizationService.AuthorizeAsync(
                     currentUser,
                     resource: null,
                     policy).ConfigureAwait(false);

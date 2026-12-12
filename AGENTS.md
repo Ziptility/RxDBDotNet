@@ -25,6 +25,7 @@ Repository guide for contributors and coding agents working in `Ziptility/RxDBDo
 - `scripts/`:
   - `scripts/check-nuget-lockfiles.py` (+ `test_check_nuget_lockfiles.py`): Enforces a 1-to-1 bijection between tracked `.csproj` and canonical `packages.lock.json` files.
   - `scripts/check-tracked-secrets.py` (+ `test_check_tracked_secrets.py`): Fail-closed scanner preventing secret-shaped data in tracked files.
+  - `scripts/check_coverage.py` (+ `test_check_coverage.py`): Fail-closed `100.00%` line and branch coverage gate across both `src/RxDBDotNet/` and `src/RxDBDotNet.SqlServer/`, rejecting any `InternalsVisibleTo` or `[ExcludeFromCodeCoverage]` in `src/`.
   - `scripts/check_tla.sh` (+ `test_check_tla.py`): Deterministic TLC verification of `Protocol.cfg` and all five `Finding*.cfg` counterexamples.
 - `docs/`: User-facing guides (`getting-started.md`, `authentication-and-subscriptions.md`, `security-model.md`, `checkpoint-precision.md`, `formal-verification.md`, `migration-v1-to-v2.md`).
 - `.agents/skills/`: Portable workflow runbooks for verification, formal verification, and releases.
@@ -74,6 +75,7 @@ python3 -B -m unittest scripts/test_check_nuget_lockfiles.py
 python3 -B scripts/check-nuget-lockfiles.py
 python3 -B -m unittest scripts/test_check_tracked_secrets.py
 python3 -B scripts/check-tracked-secrets.py
+python3 -B -m unittest scripts/test_check_coverage.py
 ```
 
 ### Build & NuGet Pack
@@ -103,11 +105,13 @@ dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj --configuration Relea
 Full test suite (requires a running Docker daemon for `[Collection("DockerSetup")]` SQL Server 2022 `rxdbdotnet_test_db` on `127.0.0.1:1445` and Redis `rxdbdotnet_test_redis` on `127.0.0.1:3333`; set `DOCKER_HOST` if using a non-default socket such as Colima):
 
 ```bash
+rm -rf tests/RxDBDotNet.Tests/TestResults
 dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
   --configuration Release \
   --no-build \
   --collect:"XPlat Code Coverage" \
   --settings coverlet.runsettings
+python3 -B scripts/check_coverage.py
 ```
 
 ### Formal Verification (TLA+ / TLC)
@@ -129,6 +133,7 @@ npm run build
 
 ## Verification & Formal-Methods Rules
 
+- **100% True Public-API-Only Coverage:** Maintain `100.00%` line and `100.00%` branch coverage (zero partial branches) across both `src/RxDBDotNet` and `src/RxDBDotNet.SqlServer`, enforced fail-closed by `python3 -B scripts/check_coverage.py` and Codecov (`target: 100%`, `threshold: 0%`). All tests must drive behavior strictly through public GraphQL, HTTP/WebSocket, configuration, and provider APIs—never by instantiating internal/resolver/scalar implementation classes directly or mocking `IResolverContext`. Zero `InternalsVisibleTo` and zero `[ExcludeFromCodeCoverage]` attributes are permitted in `src/`; remove unreachable or dead code rather than faking coverage.
 - **Red/Green TDD for bug fixes:** Write a failing reproduction test in the appropriate layer (unit, `CsCheck` property, or real SQL Server/Redis integration test) before changing production code, observe the red failure, implement the fix, and verify green.
 - **Real infrastructure for integration behavior:** Never replace SQL Server or Redis integration coverage with custom in-memory SQL or broker emulators. Use `[Collection("DockerSetup")]` for database pagination, concurrency, and live Redis subscription tests.
 - **Deterministic property tests:** `CsCheck` tests must pin deterministic seeds (`seed: "..."`, `threads: 1`) and include reachability witnesses asserting every modeled edge case actually executed.

@@ -54,6 +54,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "workflows", "workflows", "{
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "RxDBDotNet.TestModelGenerator", "tests\RxDBDotNet.TestModelGenerator\RxDBDotNet.TestModelGenerator.csproj", "{8A87D363-2E01-41B4-8535-AC8F1448FEE3}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RxDBDotNet.SqlServer", "src\RxDBDotNet.SqlServer\RxDBDotNet.SqlServer.csproj", "{1898D46F-E4EF-4B67-969E-B2FEF0B40271}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -80,6 +82,10 @@ Global
 		{8A87D363-2E01-41B4-8535-AC8F1448FEE3}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{8A87D363-2E01-41B4-8535-AC8F1448FEE3}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{8A87D363-2E01-41B4-8535-AC8F1448FEE3}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1898D46F-E4EF-4B67-969E-B2FEF0B40271}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1898D46F-E4EF-4B67-969E-B2FEF0B40271}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1898D46F-E4EF-4B67-969E-B2FEF0B40271}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1898D46F-E4EF-4B67-969E-B2FEF0B40271}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -93,6 +99,7 @@ Global
 		{9E5A3A3E-D100-48B3-ABC9-3A5C80CF98E9} = {1B5323DD-D124-4F5D-AFED-27F0F20DD545}
 		{5DB93DDB-67AD-4567-9447-DB02A6898BEE} = {41216137-D61B-414F-BE61-FABEA436ABA8}
 		{8A87D363-2E01-41B4-8535-AC8F1448FEE3} = {1B5323DD-D124-4F5D-AFED-27F0F20DD545}
+		{1898D46F-E4EF-4B67-969E-B2FEF0B40271} = {BB53E83A-96E4-4070-B870-4F565DB7985A}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {33885AAE-E818-451C-9604-9002D28B4F7B}

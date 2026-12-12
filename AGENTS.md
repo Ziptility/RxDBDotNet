@@ -4,15 +4,16 @@ Repository guide for contributors and coding agents working in `Ziptility/RxDBDo
 
 ## Repository Layout
 
-- `src/RxDBDotNet/`: Core NuGet library (`RxDBDotNet`, targeting `net8.0` and Hot Chocolate `13.x`).
+- `src/RxDBDotNet/`: Core database-agnostic NuGet library (`RxDBDotNet`, targeting `net8.0` and Hot Chocolate `13.x`).
   - `Configuration/`: `ReplicationOptions`, `SecurityOptions`, `DocumentOptions<TDocument>`, `DocumentSecurityOptions<TDocument>`, `PolicyRequirement`.
   - `Documents/`: `IReplicatedDocument`.
   - `Extensions/`: `GraphQLBuilderExtensions` (`AddReplication`, `AddReplicatedDocument<TDocument>`, `AddReplicatedDocument<TDocument, TSubscriptionResolver>`), `DocumentExtensions`, `PushPayloadNonNullDataTypeInterceptor`, root `Query`/`Mutation`/`Subscription` stubs.
   - `Models/`: `Checkpoint`, `DocumentPullBulk<TDocument>`, `DocumentPushRow<TDocument>`.
   - `Resolvers/`: `QueryResolver<TDocument>`, `MutationResolver<TDocument>`, `SubscriptionResolver<TDocument>`.
   - `Security/`: `AuthorizationHelper`, `DocumentOperation`, `Operation`, `Headers`, `SocketConnectPayload`, `SubscriptionJwtAuthInterceptor`.
-  - `Services/`: `IDocumentService<TDocument>`, `IEventPublisher`, `DefaultEventPublisher`.
+  - `Services/`: `IDocumentService<TDocument>` (including default interface method `ExecutePushAsync`), `DocumentConcurrencyException`, `IEventPublisher`, `DefaultEventPublisher`.
   - `Types/`: `CheckpointDateTimeType` (`ReplicationCheckpointDateTime` GraphQL scalar).
+- `src/RxDBDotNet.SqlServer/`: First-class SQL Server companion NuGet library (`RxDBDotNet.SqlServer`, targeting `net8.0` and EF Core SQL Server `8.0.34`), providing `ISqlServerReplicatedEntity`, `SqlServerReplicationFunctions` (`MIN_ACTIVE_ROWVERSION()`, `SYSDATETIMEOFFSET()`, `FilterVisibleToPull`), `SqlServerReplicationModelBuilderExtensions` (configuration + fail-closed `ValidateSqlServerReplicationModel` / `ValidateSqlServerReplicatedEntity`), `SqlServerReplicationDatabaseExtensions` (`IsReadCommittedSnapshotEnabledAsync` / `EnableReadCommittedSnapshotAsync`), and `SqlServerDocumentService<TDbContext, TEntity, TDocument>`.
 - `tests/RxDBDotNet.Tests/`: xUnit unit tests, `CsCheck` property tests (`ReplicationPropertyTests.cs`), and end-to-end SQL Server + Redis integration tests (`[Collection("DockerSetup")]`).
 - `tests/RxDBDotNet.Tests.Setup/`: `TestScenarioBuilder`, `TestContext`, and Testcontainers SQL Server (`rxdbdotnet_test_db` on `127.0.0.1:1445`) + Redis (`rxdbdotnet_test_redis` on `127.0.0.1:3333`) bootstrap.
 - `tests/RxDBDotNet.TestModelGenerator/`: Pre-build GraphQL test client generator invoked by the `GenerateGraphQLTestModel` MSBuild target in `RxDBDotNet.Tests.csproj`.
@@ -54,9 +55,10 @@ Preserve these invariants across all changes:
    - `SubscriptionResolver<TDocument>.DocumentChangedStream(ITopicEventReceiver, List<string>?, IResolverContext, CancellationToken)` is `virtual` so applications can register subclasses via `AddReplicatedDocument<TDocument, TSubscriptionResolver>()` for tenant isolation, claims checks, and per-connection filtering/projection.
    - `SubscriptionResolver<TDocument>` enforces per-document topic filtering (`StringComparer.Ordinal`) on non-empty `DocumentPullBulk<TDocument>` payloads, yielding a new bulk containing only matching documents without mutating shared broadcast batches, while preserving empty-batch checkpoint forwarding and null/empty `topics` passthrough; `DefaultEventPublisher` publishes single-document `DocumentPullBulk<TDocument>` events on `Stream_{typeof(TDocument).Name}`.
    - `SubscriptionJwtAuthInterceptor` authenticates `graphql-transport-ws` `ConnectionInit` JWT Bearer tokens across `ReplicationOptions.Security.SubscriptionAuthenticationSchemes` in registration order (including dynamic OIDC metadata/key rotation) and rejects invalid connections with `4403: Forbidden`.
-6. **Host `IDocumentService<TDocument>` Persistence Contracts:**
-   - **Concurrency protection (OCC / transactions):** Because `CategorizeDocumentsAsync` reads documents before `SaveChangesAsync` commits, host services must protect writes with optimistic concurrency control (such as EF Core concurrency tokens or SQL `rowversion`) or serializable/row-locked transactions to prevent lost updates (`FindingTOCTOU.cfg`).
-   - **Commit-order timestamps:** Under MVCC / snapshot isolation (such as SQL Server RCSI or PostgreSQL), stamping `UpdatedAt` prior to commit lets a later-stamped transaction commit first and advance checkpoints past an uncommitted earlier-stamped row (`FindingCommitOrder.cfg`). `MutationResolver` stamps `DateTimeOffset.UtcNow` before `SaveChangesAsync`, so host services requiring strict zero-skip pagination under concurrent writes must assign monotonic commit-order timestamps at commit time (or serialize commits / apply a commit-lag watermark).
+6. **SQL Server Provider & Host `IDocumentService<TDocument>` Persistence Contracts:**
+   - **Native SQL Server support (`RxDBDotNet.SqlServer`):** `v2.0.0` natively supports and is tested against SQL Server via `RxDBDotNet.SqlServer`, while core `RxDBDotNet` stays database-agnostic so contributors can add providers for other databases. `MutationResolver<TDocument>` invokes `CategorizeDocumentsAsync` + `ApplyChangesAsync` inside `IDocumentService<TDocument>.ExecutePushAsync(...)` (after `Operation.Read` succeeds) and catches `DocumentConcurrencyException` outside `ExecutePushAsync` to re-read committed server state as standard RxDB conflict rows (never returning `[]` after a rolled-back concurrency exception).
+   - **Concurrency protection (`FindingTOCTOU.cfg`):** `SqlServerDocumentService` fails closed on construction/model validation if `RowVersion` is not configured as a SQL Server `rowversion` concurrency token, captures `RowVersion` in `GetDocumentByIdAsync`, applies it as `OriginalValue` before saving updates/soft-deletes inside a retrying `ReadCommitted` transaction, and translates `DbUpdateConcurrencyException` and SQL `2627`/`2601` duplicate-create races into `DocumentConcurrencyException`. Custom non-SQL-Server providers must enforce equivalent OCC or serialized/row-locked transactions.
+   - **Commit-order visibility & timestamps (`FindingCommitOrder.cfg`):** `SqlServerDocumentService` filters pulls natively via `[RowVersion] < MIN_ACTIVE_ROWVERSION()` (`FilterVisibleToPull`) under SQL Server RCSI (`READ_COMMITTED_SNAPSHOT ON`) and stamps `UpdatedAt` via DB-side `SYSDATETIMEOFFSET()` inside the write transaction before publishing post-commit events. Custom MVCC providers on other databases must supply equivalent commit-order timestamps or visibility watermarks.
 7. **v2.x Compatibility Invariants:**
    - Maintain `net8.0` and Hot Chocolate `13.x` compatibility throughout `v2.x`.
    - Keep both `AddReplicatedDocument<TDocument>` and `AddReplicatedDocument<TDocument, TSubscriptionResolver>` overloads, `AddReplication`, and caller-controlled `AddMutationConventions()`.
@@ -82,6 +84,7 @@ Compiler warnings and analyzer diagnostics are treated as errors (`TreatWarnings
 dotnet restore --locked-mode
 dotnet build --configuration Release --no-restore
 dotnet pack src/RxDBDotNet/RxDBDotNet.csproj --configuration Release --no-build --no-restore --output ./artifacts/nuget-check
+dotnet pack src/RxDBDotNet.SqlServer/RxDBDotNet.SqlServer.csproj --configuration Release --no-build --no-restore --output ./artifacts/nuget-check
 rm -rf ./artifacts/nuget-check
 ```
 
@@ -135,7 +138,7 @@ npm run build
 
 - **Public repository hygiene:** Never commit secrets, tokens, private hostnames, machine-local absolute paths, or proprietary references anywhere in code, tests, docs, commits, or PR descriptions.
 - **Signed Conventional Commits:** Sign all commits (`git commit -S`). PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/) because pull requests are squash-merged into `main`.
-- **Release discipline:** Releases follow [Semantic Versioning 2.0.0](https://semver.org/). Update `<Version>` in `src/RxDBDotNet/RxDBDotNet.csproj` and add a matching `## [X.Y.Z]` section in `CHANGELOG.md` via PR before pushing a signed annotated `vX.Y.Z` tag. Pushing `v*` triggers `.github/workflows/release.yml`, which re-runs `ci.yml`, validates `<Version>` and `CHANGELOG.md`, packs deterministic `.nupkg`/`.snupkg` + `SHA256SUMS.txt`, attests build provenance, publishes to NuGet.org, and creates the GitHub Release.
+- **Release discipline:** Releases follow [Semantic Versioning 2.0.0](https://semver.org/). Update `<Version>` in both `src/RxDBDotNet/RxDBDotNet.csproj` and `src/RxDBDotNet.SqlServer/RxDBDotNet.SqlServer.csproj` and add a matching `## [X.Y.Z]` section in `CHANGELOG.md` via PR before pushing a signed annotated `vX.Y.Z` tag. Pushing `v*` triggers `.github/workflows/release.yml`, which re-runs `ci.yml`, validates `<Version>` across both packages and `CHANGELOG.md`, packs deterministic `.nupkg`/`.snupkg` for both `RxDBDotNet` and `RxDBDotNet.SqlServer` + `SHA256SUMS.txt`, attests build provenance, publishes both packages to NuGet.org, and creates the GitHub Release.
 
 ## Local Workflow Skills
 

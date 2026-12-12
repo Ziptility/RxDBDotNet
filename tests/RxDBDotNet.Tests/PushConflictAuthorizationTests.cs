@@ -733,5 +733,10 @@ public sealed class PushConflictAuthorizationTests : IAsyncLifetime
             callLog.RecordSaveChanges();
             return inner.SaveChangesAsync(cancellationToken);
         }
+
+        public Task<List<TDocument>> ExecutePushAsync(
+            Func<CancellationToken, Task<List<TDocument>>> pushAction,
+            CancellationToken cancellationToken) =>
+            inner.ExecutePushAsync(pushAction, cancellationToken);
     }
 }

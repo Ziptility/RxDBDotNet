@@ -22,6 +22,7 @@
 
     <ItemGroup>
         <ProjectReference Include="..\..\src\RxDBDotNet\RxDBDotNet.csproj" />
+        <ProjectReference Include="..\..\src\RxDBDotNet.SqlServer\RxDBDotNet.SqlServer.csproj" />
     </ItemGroup>
 
     <ItemGroup>

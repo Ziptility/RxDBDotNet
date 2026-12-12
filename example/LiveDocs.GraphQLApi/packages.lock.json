@@ -788,6 +788,13 @@
           "Microsoft.EntityFrameworkCore.Analyzers": "[8.0.34, )",
           "System.Text.Json": "[8.0.6, )"
         }
+      },
+      "rxdbdotnet.sqlserver": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.EntityFrameworkCore.SqlServer": "[8.0.34, )",
+          "RxDBDotNet": "[1.2.1, )"
+        }
       }
     }
   }

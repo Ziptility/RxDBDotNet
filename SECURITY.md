@@ -15,8 +15,8 @@ Security updates and patches are released for the current major release line:
 
 Before reporting a suspected vulnerability, please review [docs/security-model.md](docs/security-model.md), which documents:
 
-- Guarantees enforced directly by `RxDBDotNet` (upfront `Operation.Read` on push mutations, upfront all-operation batch write authorization, stacked policy evaluation, non-null push conflict arrays, server-side `UpdatedAt` overwriting, and fail-closed WebSocket JWT/OIDC authentication).
-- Persistence contracts that host `IDocumentService<TDocument>` implementations are responsible for enforcing (optimistic concurrency control / transaction serialization, commit-order timestamps under MVCC databases, and tenant/row-level isolation).
+- Guarantees enforced directly by `RxDBDotNet` (upfront `Operation.Read` on push mutations, upfront all-operation batch write authorization, stacked policy evaluation, non-null push conflict arrays, server-side `UpdatedAt` overwriting, and fail-closed WebSocket JWT/OIDC authentication) and `RxDBDotNet.SqlServer` (SQL Server `RowVersion` optimistic concurrency control and RCSI `MIN_ACTIVE_ROWVERSION()` pull visibility).
+- Persistence contracts that custom `IDocumentService<TDocument>` implementations on other databases—and application-level tenant/row-level isolation across all databases—are responsible for enforcing.
 
 ## Reporting a Vulnerability
 
@@ -30,7 +30,7 @@ Report vulnerabilities privately using GitHub's **[Private Vulnerability Reporti
 
 Please include as much detail as possible to help us reproduce and assess impact:
 
-- Affected `RxDBDotNet`, `.NET`, and `HotChocolate` versions.
+- Affected `RxDBDotNet` / `RxDBDotNet.SqlServer`, `.NET`, and `HotChocolate` versions.
 - Clear description of the vulnerability and security impact.
 - Minimal reproduction steps, proof-of-concept query/mutation/subscription payloads, or logs.
 

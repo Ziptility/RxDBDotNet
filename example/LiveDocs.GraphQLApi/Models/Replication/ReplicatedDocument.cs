@@ -15,7 +15,6 @@ namespace LiveDocs.GraphQLApi.Models.Replication;
 public abstract record ReplicatedDocument : IReplicatedDocument
 {
     private readonly List<string>? _topics;
-    private DateTimeOffset _updatedAt;
 
     /// <inheritdoc />
     [Required]
@@ -29,15 +28,7 @@ public abstract record ReplicatedDocument : IReplicatedDocument
     /// <inheritdoc />
     [Required]
     [NotDefault]
-    public required DateTimeOffset UpdatedAt
-    {
-        get => _updatedAt;
-        set =>
-            // Strip microseconds by setting the ticks to zero, keeping only up to milliseconds.
-            // Doing this because microseconds are not supported by Hot Chocolate's DateTime serializer.
-            // Now Equals() and GetHashCode() will work correctly across roundtrips.
-            _updatedAt = value.AddTicks(-(value.Ticks % TimeSpan.TicksPerMillisecond));
-    }
+    public required DateTimeOffset UpdatedAt { get; set; }
 
     /// <inheritdoc />
     [Length(1, 10)]
@@ -65,7 +56,13 @@ public abstract record ReplicatedDocument : IReplicatedDocument
         var topicsEqual = (_topics == null && other._topics == null)
                           || (_topics != null && other._topics != null && _topics.SequenceEqual(other._topics, StringComparer.Ordinal));
 
-        return topicsEqual && Id.Equals(other.Id) && IsDeleted == other.IsDeleted && UpdatedAt.Equals(other.UpdatedAt);
+        // Compare UpdatedAt at millisecond precision because Hot Chocolate's default DateTime scalar
+        // on document fields serializes 3 fractional digits, while preserving all 7 digits on the
+        // UpdatedAt property itself so ReplicationCheckpointDateTime checkpoints never truncate ticks.
+        return topicsEqual
+               && Id.Equals(other.Id)
+               && IsDeleted == other.IsDeleted
+               && TruncateToMilliseconds(UpdatedAt).Equals(TruncateToMilliseconds(other.UpdatedAt));
     }
 
     public override int GetHashCode()
@@ -74,6 +71,11 @@ public abstract record ReplicatedDocument : IReplicatedDocument
         var topicsHash = _topics?.Aggregate(0, (hash, topic) => HashCode.Combine(hash, topic.GetHashCode(StringComparison.Ordinal)))
                          ?? 0;
 
-        return HashCode.Combine(topicsHash, Id, IsDeleted, UpdatedAt);
+        return HashCode.Combine(topicsHash, Id, IsDeleted, TruncateToMilliseconds(UpdatedAt));
+    }
+
+    private static DateTimeOffset TruncateToMilliseconds(DateTimeOffset value)
+    {
+        return value.AddTicks(-(value.Ticks % TimeSpan.TicksPerMillisecond));
     }
 }

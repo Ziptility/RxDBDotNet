@@ -41,6 +41,7 @@ python3 -B scripts/check-tracked-secrets.py
 dotnet restore --locked-mode
 dotnet build --configuration Release --no-restore
 dotnet pack src/RxDBDotNet/RxDBDotNet.csproj --configuration Release --no-build --no-restore --output ./artifacts/nuget-check
+dotnet pack src/RxDBDotNet.SqlServer/RxDBDotNet.SqlServer.csproj --configuration Release --no-build --no-restore --output ./artifacts/nuget-check
 rm -rf ./artifacts/nuget-check
 
 # 3. Run the test suite (requires Docker for SQL Server & Redis integration tests)

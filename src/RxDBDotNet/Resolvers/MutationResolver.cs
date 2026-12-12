@@ -56,6 +56,81 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
             return [];
         }
 
+        try
+        {
+            return await ExecutePushWithFallbackAsync(
+                    documents,
+                    documentService,
+                    currentUser,
+                    securityOptions,
+                    authorizationHelper,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (DocumentConcurrencyException ex)
+        {
+            var resolvedConflicts = await ResolveConcurrencyConflictsAsync(documents, documentService, ex, cancellationToken)
+                .ConfigureAwait(false);
+            if (resolvedConflicts.Count == 0)
+            {
+                // Never return an empty conflict list after a rolled-back concurrency failure,
+                // because RxDB interprets an empty array as a committed write.
+                throw;
+            }
+
+            return resolvedConflicts;
+        }
+    }
+
+    private static async Task<List<TDocument>> ExecutePushWithFallbackAsync(
+        List<DocumentPushRow<TDocument>?> documents,
+        IDocumentService<TDocument> documentService,
+        ClaimsPrincipal? currentUser,
+        DocumentSecurityOptions<TDocument>? securityOptions,
+        AuthorizationHelper? authorizationHelper,
+        CancellationToken cancellationToken)
+    {
+        var pushActionInvoked = false;
+        var conflicts = await documentService.ExecutePushAsync(
+                ct =>
+                {
+                    pushActionInvoked = true;
+                    return ExecutePushWorkflowAsync(
+                        documents,
+                        documentService,
+                        currentUser,
+                        securityOptions,
+                        authorizationHelper,
+                        ct);
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (conflicts is null && !pushActionInvoked)
+        {
+            // Loose mocking frameworks (for example Moq with CallBase = false) stub default interface
+            // methods to return null without invoking pushAction. Fall back directly to preserve compatibility.
+            return await ExecutePushWorkflowAsync(
+                    documents,
+                    documentService,
+                    currentUser,
+                    securityOptions,
+                    authorizationHelper,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return conflicts ?? [];
+    }
+
+    private static async Task<List<TDocument>> ExecutePushWorkflowAsync(
+        List<DocumentPushRow<TDocument>?> documents,
+        IDocumentService<TDocument> documentService,
+        ClaimsPrincipal? currentUser,
+        DocumentSecurityOptions<TDocument>? securityOptions,
+        AuthorizationHelper? authorizationHelper,
+        CancellationToken cancellationToken)
+    {
         // Step 1: Categorize documents and detect conflicts
         // This aligns with the RxDB protocol's requirement to detect conflicts before applying changes
         var (conflicts, updates, creates) = await CategorizeDocumentsAsync(documents, documentService, cancellationToken)
@@ -74,6 +149,70 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
 
         // Step 3: Return all conflicts
         // This allows the client to handle conflicts according to the RxDB protocol
+        return conflicts;
+    }
+
+    private static async Task<List<TDocument>> ResolveConcurrencyConflictsAsync(
+        List<DocumentPushRow<TDocument>?> documents,
+        IDocumentService<TDocument> documentService,
+        DocumentConcurrencyException concurrencyException,
+        CancellationToken cancellationToken)
+    {
+        var (conflicts, _, _) = await CategorizeDocumentsAsync(documents, documentService, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (conflicts.Count > 0)
+        {
+            return conflicts;
+        }
+
+        var seenIds = new HashSet<Guid>();
+
+        if (concurrencyException.ConflictingDocumentIds.Count > 0)
+        {
+            foreach (var documentId in concurrencyException.ConflictingDocumentIds)
+            {
+                if (!seenIds.Add(documentId))
+                {
+                    continue;
+                }
+
+                var currentDocument = await documentService.GetDocumentByIdAsync(documentId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (currentDocument != null)
+                {
+                    conflicts.Add(currentDocument);
+                }
+            }
+
+            return conflicts;
+        }
+
+        foreach (var row in documents)
+        {
+            if (row == null)
+            {
+                continue;
+            }
+
+            var documentId = row.NewDocumentState.Id;
+            if (!seenIds.Add(documentId))
+            {
+                continue;
+            }
+
+            var currentDocument = await documentService.GetDocumentByIdAsync(documentId, cancellationToken)
+                .ConfigureAwait(false);
+            if (currentDocument != null)
+            {
+                conflicts.Add(currentDocument);
+            }
+            else if (row.AssumedMasterState != null)
+            {
+                conflicts.Add(row.AssumedMasterState);
+            }
+        }
+
         return conflicts;
     }
 

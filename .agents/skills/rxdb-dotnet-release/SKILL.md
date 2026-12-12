@@ -5,7 +5,7 @@ description: SemVer release checklist for Ziptility/RxDBDotNet covering version 
 
 # RxDBDotNet Release Runbook
 
-Use this checklist to prepare and publish a Semantic Versioning release of `RxDBDotNet` to NuGet.org and GitHub Releases. Never push a release tag or trigger `.github/workflows/release.yml` without explicit maintainer approval.
+Use this checklist to prepare and publish a Semantic Versioning release of `RxDBDotNet` and `RxDBDotNet.SqlServer` to NuGet.org and GitHub Releases. Never push a release tag or trigger `.github/workflows/release.yml` without explicit maintainer approval.
 
 ## 1. Determine the Next Semantic Version
 
@@ -20,15 +20,15 @@ Follow [Semantic Versioning 2.0.0](https://semver.org/):
 
 Create a signed pull request updating:
 
-1. `src/RxDBDotNet/RxDBDotNet.csproj`: set `<Version>X.Y.Z</Version>`.
+1. `src/RxDBDotNet/RxDBDotNet.csproj` and `src/RxDBDotNet.SqlServer/RxDBDotNet.SqlServer.csproj`: set `<Version>X.Y.Z</Version>` identically in both projects.
 2. `CHANGELOG.md`: promote `[Unreleased]` items into a dated `## [X.Y.Z] - YYYY-MM-DD` heading (required by `.github/workflows/release.yml`'s `Verify tag matches csproj Version and CHANGELOG.md` step) and update the bottom comparison links.
-3. Update any version-specific notes in `README.md` or `docs/` if applicable.
+3. Update any version-specific notes in `README.md`, `src/RxDBDotNet.SqlServer/README.md`, or `docs/` if applicable.
 
 Run full local verification before merging (see `.agents/skills/rxdb-dotnet-verification/SKILL.md`):
 
 - Lockfile and tracked-secret guards (`scripts/check-nuget-lockfiles.py`, `scripts/check-tracked-secrets.py`)
 - `dotnet restore --locked-mode` and `dotnet build --configuration Release --no-restore`
-- `dotnet pack src/RxDBDotNet/RxDBDotNet.csproj --configuration Release --no-build --no-restore` (inspect the generated `.nupkg` version and embedded `README.md`)
+- `dotnet pack src/RxDBDotNet/RxDBDotNet.csproj --configuration Release --no-build --no-restore` and `dotnet pack src/RxDBDotNet.SqlServer/RxDBDotNet.SqlServer.csproj --configuration Release --no-build --no-restore` (inspect both generated `.nupkg` versions and embedded `README.md` files)
 - Full `dotnet test` suite (including `CsCheck` property tests and Docker SQL Server + Redis integration tests)
 - `./scripts/check_tla.sh`
 
@@ -50,16 +50,16 @@ Pushing `vX.Y.Z` automatically triggers `.github/workflows/release.yml`, which:
 
 1. Validates the SemVer tag format (`vMAJOR.MINOR.PATCH[-prerelease]`).
 2. Re-runs `.github/workflows/ci.yml` against `refs/tags/vX.Y.Z`.
-3. Verifies `<Version>` in `src/RxDBDotNet/RxDBDotNet.csproj` and the `## [X.Y.Z]` section in `CHANGELOG.md` match the tag.
-4. Packs deterministic `RxDBDotNet.X.Y.Z.nupkg`, `RxDBDotNet.X.Y.Z.snupkg`, and `SHA256SUMS.txt`.
+3. Verifies `<Version>` in both `src/RxDBDotNet/RxDBDotNet.csproj` and `src/RxDBDotNet.SqlServer/RxDBDotNet.SqlServer.csproj` and the `## [X.Y.Z]` section in `CHANGELOG.md` match the tag.
+4. Packs deterministic `RxDBDotNet.X.Y.Z.{nupkg,snupkg}`, `RxDBDotNet.SqlServer.X.Y.Z.{nupkg,snupkg}`, and `SHA256SUMS.txt`.
 5. Attests SLSA build provenance (`actions/attest-build-provenance`).
-6. Authenticates via NuGet OIDC Trusted Publishing (`vars.NUGET_USER`) or `secrets.NUGET_API_KEY` and pushes to `https://api.nuget.org/v3/index.json` (`--skip-duplicate`).
-7. Creates or updates the GitHub Release with `.nupkg`, `.snupkg`, and `SHA256SUMS.txt`.
+6. Authenticates via NuGet OIDC Trusted Publishing (`vars.NUGET_USER`) or `secrets.NUGET_API_KEY` and pushes both `RxDBDotNet` and `RxDBDotNet.SqlServer` (with symbols) to `https://api.nuget.org/v3/index.json` (`--skip-duplicate`).
+7. Creates or updates the GitHub Release with both packages' `.nupkg`, `.snupkg`, and `SHA256SUMS.txt`.
 
 If a transient failure interrupts publishing after the tag already exists, re-run via `workflow_dispatch` on `.github/workflows/release.yml` with `tag: vX.Y.Z` rather than force-pushing or re-tagging.
 
 ## 4. Post-Publish Verification
 
 1. Confirm `.github/workflows/release.yml` succeeded for `vX.Y.Z`.
-2. Confirm the GitHub Release page lists `vX.Y.Z`, release notes, `.nupkg`, `.snupkg`, and `SHA256SUMS.txt`.
-3. Confirm `https://www.nuget.org/packages/RxDBDotNet/X.Y.Z` is indexed, renders the embedded `README.md` cleanly, and carries the expected target framework (`net8.0`) and dependencies.
+2. Confirm the GitHub Release page lists `vX.Y.Z`, release notes, both `.nupkg`/`.snupkg` pairs, and `SHA256SUMS.txt`.
+3. Confirm both `https://www.nuget.org/packages/RxDBDotNet/X.Y.Z` and `https://www.nuget.org/packages/RxDBDotNet.SqlServer/X.Y.Z` are indexed, render their embedded `README.md` cleanly, and carry the expected target framework (`net8.0`) and dependencies.

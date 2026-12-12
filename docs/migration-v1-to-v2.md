@@ -1,10 +1,11 @@
 # Migrating from v1.x to v2.0.0
 
-`RxDBDotNet` `v2.0.0` introduces security hardening, 7-digit checkpoint precision, customizable subscription resolvers, and protocol-compliant non-null error payloads while keeping `.NET 8.0` and Hot Chocolate `13.x` compatibility.
+`RxDBDotNet` `v2.0.0` introduces security hardening, 7-digit checkpoint precision, customizable subscription resolvers, protocol-compliant non-null error payloads, and first-class SQL Server support via the companion `RxDBDotNet.SqlServer` package while keeping `.NET 8.0` and Hot Chocolate `13.x` compatibility.
 
 ## Compatibility Summary
 
 - **Runtime & GraphQL server**: Still targets `net8.0` and Hot Chocolate `13.x` (`13.9.21`).
+- **Database provider support**: `v2.0.0` natively supports and is tested against **SQL Server** via the companion `RxDBDotNet.SqlServer` NuGet package. Core `RxDBDotNet` remains database-agnostic (adding a non-breaking default interface method `IDocumentService<TDocument>.ExecutePushAsync` and `DocumentConcurrencyException`) so contributors and applications can target other databases.
 - **Existing registration APIs preserved**: `AddMutationConventions()`, `AddReplication()`, and `AddReplicatedDocument<TDocument>()` remain intact.
 - **New overload**: `AddReplicatedDocument<TDocument, TSubscriptionResolver>()` is available for custom subscription resolvers.
 
@@ -70,16 +71,20 @@ Three authorization behaviors were hardened to close disclosure and partial-writ
 - **What changed**: `example/LiveDocs.AppHost` and `example/LiveDocs.ServiceDefaults` were removed. The example stack now uses `example/docker-compose.yml` (SQL Server 2022 on `127.0.0.1:1146` and Redis 7 on `localhost:6380`) together with `dotnet run --project example/LiveDocs.GraphQLApi` (`http://localhost:5414/graphql`, `/health`).
 - **Action required**: If you used the example solution scripts locally, switch to the Docker Compose quickstart in [README.md](../README.md#full-stack-example-application).
 
-## Recommended Production Hardening
+## Recommended Production Hardening & Adopting `RxDBDotNet.SqlServer`
 
-While upgrading to `v2.0.0`, review your custom `IDocumentService<TDocument>` implementation against the two host persistence contracts in [Security Model](security-model.md#host-persistence-contracts):
+If your backend runs on **SQL Server**, adopt the companion **`RxDBDotNet.SqlServer`** package (`dotnet add package RxDBDotNet.SqlServer`) to satisfy both host persistence contracts automatically:
 
-1. **Optimistic Concurrency Control (OCC)** or row-locked/serializable transactions to prevent TOCTOU lost updates under concurrent pushes.
-2. **Monotonic commit-order `UpdatedAt` assignment** (or serialized commits / commit-lag pull watermark) if running on an MVCC database (SQL Server RCSI or PostgreSQL) with concurrent writers.
+1. Implement `ISqlServerReplicatedEntity` (adding `[Timestamp] byte[] RowVersion` to your replicated EF Core entities).
+2. Call `modelBuilder.ConfigureSqlServerReplication()` in `OnModelCreating`, enable `READ_COMMITTED_SNAPSHOT ON` (`EnableReadCommittedSnapshotAsync()`), and call `ValidateSqlServerReplicationModel()` at startup.
+3. Inherit `SqlServerDocumentService<TDbContext, TEntity, TDocument>` to get `RowVersion` OCC, SQL `2627`/`2601` duplicate-create conflict recovery, RCSI `MIN_ACTIVE_ROWVERSION()` pull visibility, DB-side `SYSDATETIMEOFFSET()` timestamps, and post-commit event publishing out of the box.
+
+If your backend runs on another database, review your custom `IDocumentService<TDocument>` implementation against the two host persistence contracts in [Security Model](security-model.md#host-persistence-contracts) and override `ExecutePushAsync` / throw `DocumentConcurrencyException` on write races.
 
 ## Upgrade Checklist
 
-- [ ] Upgrade `RxDBDotNet` NuGet package reference to `2.0.0`.
+- [ ] Upgrade `RxDBDotNet` NuGet package reference to `2.0.0` (and add `RxDBDotNet.SqlServer` `2.0.0` if running on SQL Server).
+- [ ] On SQL Server, add `rowversion` concurrency tokens (`ISqlServerReplicatedEntity`), call `modelBuilder.ConfigureSqlServerReplication()`, enable `READ_COMMITTED_SNAPSHOT ON`, and inherit `SqlServerDocumentService<TDbContext, TEntity, TDocument>`.
 - [ ] Update any internal, test, or reflection-based direct calls to `SubscriptionResolver<TDocument>.DocumentChangedStream` to pass `IResolverContext` (and migrate any forked subscription wrappers to a `SubscriptionResolver<TDocument>` subclass).
 - [ ] Audit `RequirePolicyToRead` and stacked `RequirePolicy*` rules so authorized writers satisfy all applicable policies.
 - [ ] Update client error handlers to inspect `payload.errors` rather than checking for a `null` conflict array.

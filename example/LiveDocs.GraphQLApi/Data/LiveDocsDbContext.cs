@@ -4,6 +4,7 @@ using System;
 using LiveDocs.GraphQLApi.Infrastructure;
 using LiveDocs.GraphQLApi.Models.Entities;
 using Microsoft.EntityFrameworkCore;
+using RxDBDotNet.SqlServer;
 
 namespace LiveDocs.GraphQLApi.Data;
 
@@ -49,6 +50,7 @@ public class LiveDocsDbContext : DbContext
         ConfigureUserEntity(modelBuilder);
         ConfigureWorkspaceEntity(modelBuilder);
         ConfigureLiveDocEntity(modelBuilder);
+        modelBuilder.ConfigureSqlServerReplication();
     }
 
     private static void ConfigureUserEntity(ModelBuilder modelBuilder)

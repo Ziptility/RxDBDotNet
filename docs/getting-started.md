@@ -70,7 +70,7 @@ Key contract details:
 - **RowVersion OCC & duplicate-create conflict translation**: captures `RowVersion` during `GetDocumentByIdAsync`, applies it as EF Core `OriginalValue` before updates/soft-deletes, runs pushes inside a retrying execution strategy + `ReadCommitted` transaction via `ExecutePushAsync`, and translates both `DbUpdateConcurrencyException` and SQL Server `2627`/`2601` duplicate-create races into `DocumentConcurrencyException` so `MutationResolver<TDocument>` returns clean RxDB conflict rows.
 - **RCSI `MIN_ACTIVE_ROWVERSION()` pull visibility & DB-side `SYSDATETIMEOFFSET()` timestamps**: filters pull queries natively with `[RowVersion] < MIN_ACTIVE_ROWVERSION()` and stamps `UpdatedAt` atomically inside the SQL Server transaction before publishing post-commit subscription events.
 
-See [src/RxDBDotNet.SqlServer/README.md](../src/RxDBDotNet.SqlServer/README.md) and [example/LiveDocs.GraphQLApi/Services/DocumentService.cs](../example/LiveDocs.GraphQLApi/Services/DocumentService.cs) for the complete SQL Server setup.
+See [src/RxDBDotNet.SqlServer/README.md](../src/RxDBDotNet.SqlServer/README.md) and [example/LiveDocs.GraphQLApi](../example/LiveDocs.GraphQLApi) for the complete SQL Server setup.
 
 ### Option B: Custom `IDocumentService<TDocument>` (Other Databases)
 
@@ -92,7 +92,7 @@ Core `RxDBDotNet` remains database-agnostic so you can implement `RxDBDotNet.Ser
 
 ### Publishing Live Subscription Events
 
-Inject `IEventPublisher` into your document service, queue changed documents during `CreateDocumentAsync` / `UpdateDocumentAsync` / `MarkAsDeletedAsync`, and publish them **after** `SaveChangesAsync` commits:
+Inject `IEventPublisher` into your document service, queue changed documents during `CreateDocumentAsync` / `UpdateDocumentAsync` / `MarkAsDeletedAsync`, and publish them **after** the write transaction commits (`SaveChangesAsync`, or after `ExecutePushAsync` commits when overriding `ExecutePushAsync`):
 
 ```csharp
 public async Task SaveChangesAsync(CancellationToken cancellationToken)

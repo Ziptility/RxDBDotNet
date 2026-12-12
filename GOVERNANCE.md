@@ -36,7 +36,7 @@ All changes land on `main` via squash-merged pull requests with:
 ## Release Governance
 
 - Releases strictly follow [Semantic Versioning 2.0.0](https://semver.org/).
-- Only maintainers may create and push signed annotated release tags (`vX.Y.Z`) after `<Version>` in `src/RxDBDotNet/RxDBDotNet.csproj` and `CHANGELOG.md` are updated via pull request and all checks on `main` are green.
+- Only maintainers may create and push signed annotated release tags (`vX.Y.Z`) after `<Version>` in both `src/RxDBDotNet/RxDBDotNet.csproj` and `src/RxDBDotNet.SqlServer/RxDBDotNet.SqlServer.csproj` along with `CHANGELOG.md` are updated via pull request and all checks on `main` are green.
 - Releases are published exclusively through `.github/workflows/release.yml` with deterministic packing, SHA-256 checksums, and SLSA build provenance attestation—never from unverified local builds.
 
 ## Governance Changes

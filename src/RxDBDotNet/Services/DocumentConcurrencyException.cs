@@ -15,7 +15,10 @@ namespace RxDBDotNet.Services;
 /// <remarks>
 /// When caught by <see cref="Resolvers.MutationResolver{TDocument}"/> outside
 /// <see cref="IDocumentService{TDocument}.ExecutePushAsync"/>, the resolver re-reads the latest
-/// committed server state and returns the conflicting document(s) as standard RxDB push conflicts.
+/// committed server state (scoped to <see cref="ConflictingDocumentIds"/> when populated, or batch
+/// document identifiers otherwise) and returns the conflicting document(s) as standard RxDB push
+/// conflicts. If no conflicting documents can be resolved on re-read, the resolver rethrows this
+/// exception rather than returning an empty conflict list.
 /// </remarks>
 public class DocumentConcurrencyException : Exception
 {

@@ -119,12 +119,12 @@ Under MVCC / snapshot isolation databases (such as SQL Server Read Committed Sna
 `DocumentSecurityOptions<TDocument>` authorizes document-*type* operations (`Read`, `Create`, `Update`, `Delete`). Multi-tenant applications must additionally enforce row-level ownership inside:
 
 - `IDocumentService<TDocument>.GetQueryableDocuments()` (scope queries to the caller's tenant/permissions).
-- `IDocumentService<TDocument>.GetDocumentByIdAsync()` and write methods (verify target document ownership before returning or modifying).
+- `IDocumentService<TDocument>.GetDocumentByIdAsync()` and write methods (verify target document ownership before returning or modifying). On SQL Server (`RxDBDotNet.SqlServer`), overriding `SqlServerDocumentService.GetBaseEntityQuery()` applies this predicate consistently across pulls, point-in-time lookups, database-side timestamp stamping, and duplicate-create conflict checks.
 - A custom `SubscriptionResolver<TDocument>` registered via `AddReplicatedDocument<TDocument, TSubscriptionResolver>()` (filter live events per subscriber claims).
 
 ### 4. Post-Commit Event Publishing
 
-Publish events through `IEventPublisher.PublishDocumentChangedEventAsync` only **after** `SaveChangesAsync` has durably committed, never inside `CreateDocumentAsync` / `UpdateDocumentAsync` / `MarkAsDeletedAsync` before commit.
+Publish events through `IEventPublisher.PublishDocumentChangedEventAsync` only **after** the write transaction (`SaveChangesAsync` or `ExecutePushAsync`) has durably committed—never inside `CreateDocumentAsync` / `UpdateDocumentAsync` / `MarkAsDeletedAsync` or before an outer push transaction commits (`RxDBDotNet.SqlServer` handles this automatically).
 
 ## Reporting Security Vulnerabilities
 

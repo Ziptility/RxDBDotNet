@@ -20,7 +20,7 @@ namespace RxDBDotNet.SqlServer;
 /// <item><description>Fail-closed <c>rowversion</c> concurrency token validation on construction.</description></item>
 /// <item><description>Pull visibility filtered by <c>[RowVersion] &lt; MIN_ACTIVE_ROWVERSION()</c> for safe RCSI pagination.</description></item>
 /// <item><description>Optimistic concurrency control capturing <c>RowVersion</c> during categorization and applying it as <c>OriginalValue</c> on update/soft-delete.</description></item>
-/// <item><description>Execution-strategy-compatible transactional push execution translating <see cref="DbUpdateConcurrencyException"/> and duplicate-key races (SQL Server errors 2627/2601) into <see cref="DocumentConcurrencyException"/>.</description></item>
+/// <item><description>Execution-strategy-compatible transactional push execution translating <see cref="DbUpdateConcurrencyException"/> and duplicate-create races (SQL Server errors 2627/2601 on <see cref="ISqlServerReplicatedEntity.ReplicatedDocumentId"/>) into <see cref="DocumentConcurrencyException"/>.</description></item>
 /// <item><description>Database-side <c>SYSDATETIMEOFFSET()</c> timestamps stamped inside the transaction and post-commit event publishing.</description></item>
 /// </list>
 /// </summary>
@@ -173,6 +173,15 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Inside <see cref="ExecutePushAsync"/>, persists changes and stamps database-side <c>SYSDATETIMEOFFSET()</c>
+    /// within the active push transaction while deferring event publication until commit. When called standalone,
+    /// executes within an execution-strategy-compatible <see cref="IsolationLevel.ReadCommitted"/> transaction and
+    /// publishes events after commit.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when called outside <see cref="ExecutePushAsync"/> while an ambient EF Core database transaction is active.
+    /// </exception>
     public virtual async Task SaveChangesAsync(CancellationToken cancellationToken)
     {
         if (_inPushScope)
@@ -217,6 +226,15 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Runs <paramref name="pushAction"/> inside an execution-strategy-compatible
+    /// <see cref="IsolationLevel.ReadCommitted"/> SQL Server transaction, translates concurrency and
+    /// duplicate-create races into <see cref="DocumentConcurrencyException"/> after rollback, and publishes
+    /// change events only after commit.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when invoked inside an active ambient EF Core database transaction or nested push scope.
+    /// </exception>
     public virtual async Task<List<TDocument>> ExecutePushAsync(
         Func<CancellationToken, Task<List<TDocument>>> pushAction,
         CancellationToken cancellationToken)
@@ -241,8 +259,10 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
     }
 
     /// <summary>
-    /// Returns the base <see cref="IQueryable{TEntity}"/> for both pull queries and point-in-time lookups.
-    /// Override to apply tenant isolation or global entity-level predicates.
+    /// Returns the base <see cref="IQueryable{TEntity}"/> for pull queries, point-in-time lookups,
+    /// database-side timestamp stamping, and duplicate-create conflict checks.
+    /// Override to apply tenant isolation or global entity-level predicates; entities created or updated
+    /// through this service must remain visible through this query.
     /// </summary>
     /// <returns>The base entity query before <c>AsNoTracking()</c> or <c>MIN_ACTIVE_ROWVERSION()</c> filtering.</returns>
     protected virtual IQueryable<TEntity> GetBaseEntityQuery()

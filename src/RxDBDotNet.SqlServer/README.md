@@ -4,10 +4,10 @@ First-class SQL Server persistence provider for [RxDBDotNet](https://github.com/
 
 ## Features
 
-- **RowVersion Optimistic Concurrency Control (OCC):** Captures each read entity's SQL Server `rowversion` during push categorization (`GetDocumentByIdAsync`), applies it as EF Core `OriginalValue` before saving updates or soft-deletes, runs pushes inside a SQL Server `ReadCommitted` transaction compatible with EF Core retrying execution strategies, and converts both `DbUpdateConcurrencyException` and SQL Server duplicate-key races (`2627` / `2601`) into `DocumentConcurrencyException` so `MutationResolver` returns clean RxDB conflict rows instead of HTTP/GraphQL errors.
+- **RowVersion Optimistic Concurrency Control (OCC):** Captures each read entity's SQL Server `rowversion` during push categorization (`GetDocumentByIdAsync`), applies it as EF Core `OriginalValue` before saving updates or soft-deletes, runs pushes inside a SQL Server `ReadCommitted` transaction compatible with EF Core retrying execution strategies, and converts both `DbUpdateConcurrencyException` and SQL Server duplicate-create races (`2627` / `2601` on `ReplicatedDocumentId`; unrelated business unique-index violations continue to surface as `DbUpdateException`) into `DocumentConcurrencyException` so `MutationResolver` returns clean RxDB conflict rows instead of HTTP/GraphQL errors.
 - **RCSI `MIN_ACTIVE_ROWVERSION()` Pull Visibility:** Translates pull visibility predicates natively to `[e].[RowVersion] < MIN_ACTIVE_ROWVERSION()` so concurrent pulls under `READ_COMMITTED_SNAPSHOT ON` never skip past an open uncommitted write transaction.
 - **Database-Side `SYSDATETIMEOFFSET()` Timestamps:** Stamps `UpdatedAt` atomically on SQL Server inside the push transaction and refreshes in-memory entities before publishing post-commit subscription events.
-- **Fail-Closed Startup Validation:** `ValidateSqlServerReplicationModel()` and `SqlServerDocumentService` fail closed immediately with `InvalidOperationException` if any `ISqlServerReplicatedEntity` lacks a configured SQL Server `rowversion` concurrency token or if SQL Server replication functions were not registered via `modelBuilder.ConfigureSqlServerReplication()`.
+- **Fail-Closed Startup Validation:** `ValidateSqlServerReplicationModel()` and `SqlServerDocumentService` fail closed immediately with `InvalidOperationException` if any `ISqlServerReplicatedEntity` lacks a configured SQL Server `rowversion` concurrency token or if SQL Server replication functions were not registered via `modelBuilder.ConfigureSqlServerReplication()` (or `modelBuilder.UseSqlServerReplicationFunctions()`).
 
 ## Quick Start
 
@@ -66,3 +66,8 @@ public sealed class WorkspaceService(MyDbContext dbContext, IEventPublisher even
     protected override Task<Workspace> CreateAsync(ReplicatedWorkspace newDocument, CancellationToken cancellationToken) => ...;
 }
 ```
+
+## Operational Notes
+
+- **Owned transaction boundaries:** `ExecutePushAsync`, standalone `SaveChangesAsync`, and `EnableReadCommittedSnapshotAsync` manage their own SQL Server transaction or DDL boundaries and fail closed with `InvalidOperationException` if invoked inside an active ambient EF Core transaction.
+- **Tenant isolation:** Override `GetBaseEntityQuery()` to scope pull queries, point-in-time lookups, database-side timestamp stamping, and duplicate-create conflict checks to a tenant or entity-level predicate (entities created or updated through the service must remain visible through `GetBaseEntityQuery()`).

@@ -160,13 +160,14 @@ public class TestScenarioBuilder
     /// <summary>
     /// Builds and returns a new <see cref="TestContext"/> based on the configured options.
     /// </summary>
+    /// <param name="timeout">Optional test cancellation timeout override. Defaults to 10 seconds (5 minutes when debugging).</param>
     /// <returns>A new <see cref="TestContext"/> instance.</returns>
-    public TestContext Build()
+    public TestContext Build(TimeSpan? timeout = null)
     {
         var asyncDisposables = new List<IAsyncDisposable>();
         var disposables = new List<IDisposable>();
 
-        var testTimeout = Debugger.IsAttached ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(10);
+        var testTimeout = Debugger.IsAttached ? TimeSpan.FromMinutes(5) : timeout ?? TimeSpan.FromSeconds(10);
 
         var timeoutTokenSource = new CancellationTokenSource(testTimeout);
         disposables.Add(timeoutTokenSource);

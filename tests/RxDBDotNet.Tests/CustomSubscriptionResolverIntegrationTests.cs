@@ -16,6 +16,7 @@ using FluentAssertions;
 using HotChocolate;
 using HotChocolate.Execution;
 using HotChocolate.Subscriptions;
+using HotChocolate.Subscriptions.Diagnostics;
 using LiveDocs.GraphQLApi.Security;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
@@ -25,6 +26,7 @@ using RxDBDotNet.Services;
 using RxDBDotNet.Tests.Setup;
 using RxDBDotNet.Tests.Subscriptions;
 using RxDBDotNet.Tests.Utils;
+using StackExchange.Redis;
 
 namespace RxDBDotNet.Tests;
 
@@ -240,6 +242,7 @@ public sealed class CustomSubscriptionResolverIntegrationTests : IAsyncLifetime
         // Arrange: full ASP.NET Core server over real Redis + WebSockets + JWT authentication
         // using AddReplicatedDocument<TenantStreamDocument, LiveRedisTenantSubscriptionResolver>().
         var readiness = new SubscriptionReadinessTracker(expectedSubscribers: 2);
+        var redisReadiness = new RedisTopicReadinessListener();
         var store = new ConcurrentDictionary<Guid, TenantStreamDocument>();
 
         _testContext = new TestScenarioBuilder()
@@ -247,11 +250,12 @@ public sealed class CustomSubscriptionResolverIntegrationTests : IAsyncLifetime
             .ConfigureServices(services =>
             {
                 services.AddSingleton(readiness);
+                services.AddSingleton<ISubscriptionDiagnosticEventsListener>(redisReadiness);
                 services.AddSingleton(store);
                 services.AddScoped<IDocumentService<TenantStreamDocument>, PublishingTenantDocumentService>();
             })
             .ConfigureReplicatedDocument<TenantStreamDocument, LiveRedisTenantSubscriptionResolver>()
-            .Build();
+            .Build(TimeSpan.FromSeconds(30));
 
         var tokenTenantA = CreateTenantJwt("tenant-a");
         var tokenTenantB = CreateTenantJwt("tenant-b");
@@ -263,10 +267,17 @@ public sealed class CustomSubscriptionResolverIntegrationTests : IAsyncLifetime
             _testContext.CancellationToken,
             bearerToken: tokenTenantB);
 
-        var collectTaskA = CollectTenantEventsAsync(clientA, expectedCount: 2, TimeSpan.FromSeconds(5), _testContext.CancellationToken);
-        var collectTaskB = CollectTenantEventsAsync(clientB, expectedCount: 1, TimeSpan.FromSeconds(5), _testContext.CancellationToken);
+        var collectTaskA = CollectTenantEventsAsync(clientA, expectedCount: 2, TimeSpan.FromSeconds(15), _testContext.CancellationToken);
+        var collectTaskB = CollectTenantEventsAsync(clientB, expectedCount: 1, TimeSpan.FromSeconds(15), _testContext.CancellationToken);
 
         await readiness.WaitAllSubscribedAsync(_testContext.CancellationToken);
+
+        // HotChocolate's RedisTopic subscribes to Redis asynchronously on a background task after
+        // SubscribeAsync returns an in-process ISourceStream. Wait for both the RedisTopic connection
+        // diagnostic event and Redis itself (PUBSUB NUMSUB >= 1) before publishing mutations.
+        var redisChannel = await redisReadiness.WaitConnectedAsync(_testContext.CancellationToken);
+        var redisConnection = _testContext.Factory.Services.GetRequiredService<IConnectionMultiplexer>();
+        await WaitForRedisChannelSubscriberAsync(redisConnection, redisChannel, _testContext.CancellationToken);
 
         var docA1Id = Guid.NewGuid();
         var docB1Id = Guid.NewGuid();
@@ -407,6 +418,44 @@ public sealed class CustomSubscriptionResolverIntegrationTests : IAsyncLifetime
             signingCredentials: credentials);
 
         return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    private static async Task WaitForRedisChannelSubscriberAsync(
+        IConnectionMultiplexer redisConnection,
+        string redisChannel,
+        CancellationToken cancellationToken)
+    {
+        var db = redisConnection.GetDatabase();
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var result = await db.ExecuteAsync("PUBSUB", "NUMSUB", redisChannel);
+            var entries = (RedisResult[]?)result;
+            if (entries is { Length: >= 2 } && (long)entries[1] >= 1)
+            {
+                return;
+            }
+
+            await Task.Delay(10, cancellationToken);
+        }
+    }
+
+    private sealed class RedisTopicReadinessListener : SubscriptionDiagnosticEventsListener
+    {
+        private readonly TaskCompletionSource<string> _connectedChannel =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override void Connected(string topicName)
+        {
+            _connectedChannel.TrySetResult(topicName);
+        }
+
+        public Task<string> WaitConnectedAsync(CancellationToken cancellationToken)
+        {
+            return _connectedChannel.Task.WaitAsync(cancellationToken);
+        }
     }
 
     private sealed class InMemoryTenantDocumentService : IDocumentService<TenantStreamDocument>

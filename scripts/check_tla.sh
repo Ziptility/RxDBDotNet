@@ -141,6 +141,10 @@ print_tlc_summary() {
 }
 
 echo "Verifying safe configuration: Protocol.cfg (deadlock checking enabled, workers=${TLC_WORKERS})..."
+if [[ ! -f "${SPEC_DIR}/Protocol.cfg" ]]; then
+    echo "Error: TLC configuration not found at ${SPEC_DIR}/Protocol.cfg" >&2
+    exit 1
+fi
 protocol_out="${TMP_META_ROOT}/protocol.log"
 protocol_rc=0
 run_tlc "${SPEC_DIR}/Protocol.cfg" "${TMP_META_ROOT}/meta-protocol" "$protocol_out" || protocol_rc=$?
@@ -161,6 +165,10 @@ verify_invariant_finding() {
     local rc=0
 
     echo "Verifying counterexample: ${cfg_name} -> expects ${expected_invariant} violation..."
+    if [[ ! -f "$cfg_path" ]]; then
+        echo "Error: TLC configuration not found at ${cfg_path}" >&2
+        exit 1
+    fi
     run_tlc "$cfg_path" "${TMP_META_ROOT}/meta-${cfg_name}" "$out_file" || rc=$?
 
     if [[ "$rc" -ne 12 ]]; then
@@ -184,11 +192,21 @@ verify_liveness_finding() {
     local expected_action="$3"
     local cfg_path="${SPEC_DIR}/${cfg_name}"
     local out_file="${TMP_META_ROOT}/${cfg_name}.log"
+    local declared_props
     local rc=0
 
     echo "Verifying counterexample: ${cfg_name} -> expects ${expected_property} violation..."
-    if ! grep -Eq "^[[:space:]]*${expected_property}[[:space:]]*$" "$cfg_path"; then
-        echo "Error: ${cfg_name} must declare ${expected_property} under PROPERTIES." >&2
+    if [[ ! -f "$cfg_path" ]]; then
+        echo "Error: TLC configuration not found at ${cfg_path}" >&2
+        exit 1
+    fi
+    declared_props="$(awk '
+        /^[[:space:]]*PROPERTIES[[:space:]]*$/ { in_props=1; next }
+        /^[[:space:]]*(SPECIFICATION|INIT|NEXT|CHECK_DEADLOCK|CONSTANTS|CONSTANT|INVARIANTS|INVARIANT|SYMMETRY|CONSTRAINT|ACTION_CONSTRAINT|VIEW|ALIAS|POSTCONDITION)([[:space:]]|$)/ { in_props=0 }
+        in_props && !/^[[:space:]]*(\\\*|$)/ { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print }
+    ' "$cfg_path")"
+    if [[ "$declared_props" != "$expected_property" ]]; then
+        echo "Error: ${cfg_name} must declare only ${expected_property} under PROPERTIES (found: ${declared_props:-<none>})." >&2
         exit 1
     fi
 

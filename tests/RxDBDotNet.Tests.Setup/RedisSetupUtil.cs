@@ -25,8 +25,7 @@ public static class RedisSetupUtil
                 const string containerName = "rxdbdotnet_test_redis";
 
                 // Check if the container already exists
-                using var dockerClientConfiguration = new DockerClientConfiguration();
-                using var client = dockerClientConfiguration.CreateClient();
+                using var client = DockerSetupUtil.CreateDockerClient();
                 var existingContainers = await client.Containers.ListContainersAsync(new ContainersListParameters
                 {
                     All = true,
@@ -44,8 +43,8 @@ public static class RedisSetupUtil
                 }
                 else
                 {
-                    var redisContainer = new RedisBuilder().WithName(containerName)
-                        .WithImage("redis:latest")
+                    var redisContainer = new RedisBuilder("redis:latest")
+                        .WithName(containerName)
                         .WithPortBinding(3333, 6379)
                         .WithCleanUp(false)
                         .Build();

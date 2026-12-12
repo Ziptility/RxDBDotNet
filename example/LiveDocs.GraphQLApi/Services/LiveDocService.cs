@@ -52,8 +52,8 @@ public class LiveDocService : DocumentService<LiveDoc, ReplicatedLiveDoc>
     protected override ReplicatedLiveDoc MapToDocument(LiveDoc entityToMap)
     {
         ArgumentNullException.ThrowIfNull(entityToMap);
-        ArgumentNullException.ThrowIfNull(entityToMap.Owner);
-        ArgumentNullException.ThrowIfNull(entityToMap.Workspace);
+        ArgumentNullException.ThrowIfNull(entityToMap.Owner, nameof(entityToMap));
+        ArgumentNullException.ThrowIfNull(entityToMap.Workspace, nameof(entityToMap));
 
         return new ReplicatedLiveDoc
         {

@@ -16,8 +16,7 @@ public static class LiveDocsDbInitializer
     {
         await using var dbContext = new LiveDocsDbContext();
 
-        // See https://github.com/dotnet/aspire/issues/1023#issuecomment-2156120941
-        // for macOS related issues
+        // Retry transient startup failures while SQL Server finishes initializing
         var strategy = new SqlServerRetryingExecutionStrategy(
             dbContext,
             maxRetryCount: 10,

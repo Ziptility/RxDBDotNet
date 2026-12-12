@@ -1,0 +1,6 @@
+<Project>
+    <PropertyGroup>
+        <!-- Allow .NET 8.0.1xx-8.0.3xx SDKs (Roslyn < 4.11) to build cleanly when dependencies ship Roslyn 4.11 analyzers. -->
+        <NoWarn Condition="'$(NETCoreSdkVersion)' != '' and $([MSBuild]::VersionLessThan('$(NETCoreSdkVersion)', '8.0.400'))">$(NoWarn);CS9057</NoWarn>
+    </PropertyGroup>
+</Project>

@@ -54,7 +54,7 @@ public class UserService : DocumentService<User, ReplicatedUser>
     protected override ReplicatedUser MapToDocument(User entityToMap)
     {
         ArgumentNullException.ThrowIfNull(entityToMap);
-        ArgumentNullException.ThrowIfNull(entityToMap.Workspace);
+        ArgumentNullException.ThrowIfNull(entityToMap.Workspace, nameof(entityToMap));
 
         return new ReplicatedUser
         {

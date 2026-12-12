@@ -403,3 +403,11 @@ FodyWeavers.xsd
 /RxDBReplicationProtocol.txt
 /mutations.md
 example/livedocs-client/schema/schema.graphql.txt
+
+# Environment variables and local MCP configs
+.env
+.env.*
+!.env.example
+.mcp.json
+.mcp.*
+

@@ -311,8 +311,8 @@ The subscription authentication system provides detailed error information:
 The `example` directory contains a full-stack application demonstrating RxDBDotNet usage in a real-world scenario:
 
 - `example/livedocs-client`: A Next.js frontend app using RxDB with RxDBDotNet
-- `example/LiveDocs.GraphQLApi`: A .NET backend API using RxDBDotNet
-- `example/LiveDocs.AppHost`: A .NET Aspire AppHost for running the full stack
+- `example/LiveDocs.GraphQLApi`: A .NET 8 GraphQL API using RxDBDotNet
+- `example/docker-compose.yml`: Local SQL Server 2022 and Redis services for the example stack
 
 For more details on running and debugging the example client app, see the [livedocs-client README](example/livedocs-client/README.md).
 
@@ -320,32 +320,41 @@ For more details on running and debugging the example client app, see the [lived
 
 To run the example application, you'll need the following installed:
 
-- Node.js (v14 or later)
-- npm (v6 or later)
-- .NET 8.0 or later
-- .NET Aspire workload
-- Docker Desktop (latest stable version)
+- Node.js (v22 LTS or later)
+- npm
+- .NET 8.0 SDK
+- Docker (or compatible container runtime with Docker Compose)
 
 > Note:
 >
-> - Docker Desktop is required to run the Redis and SQL Server instances used by the example application.
-> - For detailed instructions on installing .NET Aspire and its dependencies, please refer to the [official .NET Aspire setup documentation](https://learn.microsoft.com/en-us/dotnet/aspire/fundamentals/setup-tooling).
+> - Docker Compose runs the local SQL Server (`127.0.0.1:1146`) and Redis (`localhost:6380`) instances used by `example/LiveDocs.GraphQLApi`.
 
 ### Running the Full Stack
 
-1. Ensure you have .NET Aspire installed and Docker Desktop is running on your machine.
-
-2. Navigate to the `example/LiveDocs.AppHost` directory.
-
-3. Run the following command:
+1. Start SQL Server and Redis from the `example` directory:
 
     ```bash
-    dotnet run --launch-profile full-stack
+    cd example
+    docker compose up -d
     ```
 
-4. Open the .NET Aspire dashboard (typically at `http://localhost:15041`).
+2. Run the GraphQL API:
 
-5. Access the frontend at `http://localhost:3001` and the GraphQL API at `http://localhost:5414/graphql`.
+    ```bash
+    dotnet run --project example/LiveDocs.GraphQLApi
+    ```
+
+    The GraphQL API listens at `http://localhost:5414/graphql` (health check at `http://localhost:5414/health`). Override `ConnectionStrings:sqldata` (for example via the `ConnectionStrings__sqldata` environment variable) and `ConnectionStrings:redis` (`ConnectionStrings__redis`) if you customize the local services or `MSSQL_SA_PASSWORD`.
+
+3. In another terminal, start the Next.js client:
+
+    ```bash
+    cd example/livedocs-client
+    npm ci
+    npm run dev
+    ```
+
+4. Access the frontend at `http://localhost:3000` and the GraphQL API at `http://localhost:5414/graphql`.
 
 ## RxDB Replication Protocol Details
 

@@ -10,12 +10,12 @@ using LiveDocs.GraphQLApi.Infrastructure;
 using LiveDocs.GraphQLApi.Models.Replication;
 using LiveDocs.GraphQLApi.Security;
 using LiveDocs.GraphQLApi.Services;
-using LiveDocs.ServiceDefaults;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using RxDBDotNet.Extensions;
 using RxDBDotNet.Security;
 using RxDBDotNet.Services;
@@ -23,7 +23,10 @@ using StackExchange.Redis;
 
 var builder = WebApplication.CreateBuilder(args);
 
-ConfigureServices();
+var sqlConnectionString = ResolveSqlConnectionString(builder.Configuration);
+var redisConnectionString = ResolveRedisConnectionString(builder.Configuration);
+
+ConfigureServices(sqlConnectionString, redisConnectionString);
 
 ConfigureGraphQL();
 
@@ -31,15 +34,15 @@ var app = builder.Build();
 
 ConfigureApp();
 
-await InitializeLiveDocsDbAsync();
+await InitializeLiveDocsDbAsync(sqlConnectionString);
 
 await app.RunAsync();
 
 return;
 
-void ConfigureServices()
+void ConfigureServices(string dbConnectionString, string redisEndpoint)
 {
-    builder.AddServiceDefaults();
+    builder.Services.AddHealthChecks();
 
     ConfigureAuthorization();
 
@@ -58,10 +61,14 @@ void ConfigureServices()
         });
     });
 
-    builder.AddSqlServerDbContext<LiveDocsDbContext>("sqldata");
+    builder.Services.AddDbContext<LiveDocsDbContext>(options =>
+        options.UseSqlServer(
+            dbConnectionString,
+            sqlOptions => sqlOptions.EnableRetryOnFailure()));
 
     // Redis is required for Hot Chocolate subscriptions
-    builder.AddRedisClient("redis");
+    builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
+        ConnectionMultiplexer.Connect(redisEndpoint));
 
     builder.Services
         .AddScoped<IDocumentService<ReplicatedUser>, UserService>()
@@ -141,10 +148,32 @@ void ConfigureAuthentication()
         });
 }
 
-static Task InitializeLiveDocsDbAsync()
+static string ResolveSqlConnectionString(IConfiguration configuration)
 {
-    const string dbConnectionString = "Server=127.0.0.1,1146;Database=LiveDocsDb;User Id=sa;Password=Admin123!;TrustServerCertificate=True";
+    var connectionString = configuration.GetConnectionString("sqldata");
+    if (string.IsNullOrWhiteSpace(connectionString))
+    {
+        throw new InvalidOperationException(
+            "The 'ConnectionStrings:sqldata' configuration value must be configured.");
+    }
 
+    return connectionString;
+}
+
+static string ResolveRedisConnectionString(IConfiguration configuration)
+{
+    var connectionString = configuration.GetConnectionString("redis");
+    if (string.IsNullOrWhiteSpace(connectionString))
+    {
+        throw new InvalidOperationException(
+            "The 'ConnectionStrings:redis' configuration value must be configured.");
+    }
+
+    return connectionString;
+}
+
+static Task InitializeLiveDocsDbAsync(string dbConnectionString)
+{
     Environment.SetEnvironmentVariable(ConfigKeys.DbConnectionString, dbConnectionString);
 
     return LiveDocsDbInitializer.InitializeAsync();
@@ -163,6 +192,8 @@ void ConfigureApp()
     app.UseAuthorization();
 
     app.UseWebSockets();
+
+    app.MapHealthChecks("/health");
 
     app.MapGraphQL()
         .WithOptions(new GraphQLServerOptions

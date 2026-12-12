@@ -45,24 +45,23 @@ export const updateReplicationToken = async (
   replicationStates: LiveDocsReplicationStates | undefined,
   newToken: string
 ): Promise<void> => {
-  await handleAsyncError(async () => {
+  await handleAsyncError(() => {
     if (!replicationStates) {
       console.warn('Replication states are undefined, skipping token update');
-      return;
+      return Promise.resolve();
     }
 
     console.log('Updating replication token for all collections');
-    await Promise.all(
-      Object.entries(replicationStates).map(([name, state]: [string, LiveDocsReplicationState<Document>]) => {
-        if (typeof state.setHeaders === 'function') {
-          state.setHeaders({ Authorization: `Bearer ${newToken}` });
-          console.log(`Updated token for ${name} replication`);
-        } else {
-          console.warn(`Replication state for ${name} is not properly initialized or lacks setHeaders method`);
-        }
-      })
-    );
+    Object.entries(replicationStates).forEach(([name, state]: [string, LiveDocsReplicationState<Document>]) => {
+      if (typeof state.setHeaders === 'function') {
+        state.setHeaders({ Authorization: `Bearer ${newToken}` });
+        console.log(`Updated token for ${name} replication`);
+      } else {
+        console.warn(`Replication state for ${name} is not properly initialized or lacks setHeaders method`);
+      }
+    });
     console.log('Replication token update completed');
+    return Promise.resolve();
   }, 'updateReplicationToken');
 };
 

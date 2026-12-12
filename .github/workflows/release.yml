@@ -1,54 +1,203 @@
-# .github/workflows/release.yml
-
-name: Deploy NuGet Package before Release
+name: Release
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing Git release tag (e.g. v2.0.0) to validate and publish'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  ContinuousIntegrationBuild: "true"
 
 jobs:
-  deploy-nuget-package:
-    runs-on: windows-latest
+  ci:
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
+
+  release:
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
     steps:
-    - uses: actions/checkout@v3
-      with:
-        fetch-depth: 0
+      - name: Resolve and validate release tag
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          python3 -I - <<'PY'
+          import os, re
 
-    - name: Install GitVersion
-      uses: gittools/actions/gitversion/setup@v0.10.2
-      with:
-        versionSpec: '5.x'
+          event_name = os.environ["EVENT_NAME"]
+          raw_tag = os.environ["INPUT_TAG"] if event_name == "workflow_dispatch" else os.environ["REF_NAME"]
+          tag = raw_tag.strip()
 
-    - name: Determine Version
-      id: gitversion
-      uses: gittools/actions/gitversion/execute@v0.10.2
+          if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", tag):
+              raise SystemExit(f"Invalid release tag format: {tag!r} (expected vMAJOR.MINOR.PATCH[-prerelease])")
 
-    - name: Set the versions
-      run: |
-          echo "NUGET_VERSION=${{ steps.gitversion.outputs.SemVer }}" >> $env:GITHUB_ENV
-          echo "ASSEMBLY_VERSION=${{ steps.gitversion.outputs.AssemblySemVer }}" >> $env:GITHUB_ENV
-          echo "FILE_VERSION=${{ steps.gitversion.outputs.AssemblySemVer }}" >> $env:GITHUB_ENV
-          echo "INFORMATIONAL_VERSION=${{ steps.gitversion.outputs.InformationalVersion }}" >> $env:GITHUB_ENV
-      
-    - name: Build NuGet package with symbols
-      run: |
-        dotnet pack ./src/RxDBDotNet/RxDBDotNet.csproj `
-          --configuration Release `
-          --output ./nuget `
-          /p:Version=$env:NUGET_VERSION `
-          /p:AssemblyVersion=$env:ASSEMBLY_VERSION `
-          /p:FileVersion=$env:FILE_VERSION `
-          /p:InformationalVersion=$env:INFORMATIONAL_VERSION `
-          /p:IncludeSource=true `
-          /p:IncludeSymbols=true `
-          /p:SymbolPackageFormat=snupkg
+          version = tag[1:]
+          is_prerelease = "true" if "-" in version else "false"
 
-    - name: Publish NuGet package to NuGet.org
-      run: |
-        $package = Get-ChildItem -Path ./nuget -Filter RxDBDotNet*.nupkg | Select-Object -First 1
-        dotnet nuget push $package.FullName --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag={tag}\n")
+              out.write(f"version={version}\n")
+              out.write(f"prerelease={is_prerelease}\n")
+          PY
 
-    - name: Display Package Info
-      run: |
-        echo "Package files:"
-        Get-ChildItem -Path ./nuget -Filter RxDBDotNet*.nupkg | Format-Table Name, FullName
-        Get-ChildItem -Path ./nuget -Filter RxDBDotNet*.snupkg | Format-Table Name, FullName
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify tag matches csproj Version and CHANGELOG.md
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          python3 -I - <<'PY'
+          import os, pathlib, re, subprocess, xml.etree.ElementTree as ET
+
+          tag = os.environ["RELEASE_TAG"]
+          version = os.environ["RELEASE_VERSION"]
+
+          subprocess.run(
+              ["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"],
+              check=True,
+              stdout=subprocess.DEVNULL,
+          )
+
+          csproj_path = pathlib.Path("src/RxDBDotNet/RxDBDotNet.csproj")
+          root = ET.parse(csproj_path).getroot()
+          version_el = root.find("./PropertyGroup/Version")
+          csproj_version = version_el.text.strip() if version_el is not None and version_el.text else ""
+          if csproj_version != version:
+              raise SystemExit(
+                  f"Release tag {tag} (version {version}) does not match "
+                  f"<Version>{csproj_version}</Version> in {csproj_path}"
+              )
+
+          changelog_path = pathlib.Path("CHANGELOG.md")
+          if changelog_path.is_file():
+              text = changelog_path.read_text(encoding="utf-8")
+              pattern = re.compile(
+                  rf"^##\s+\[?v?{re.escape(version)}\]?(?:\s|$|[-—])",
+                  re.MULTILINE,
+              )
+              if not pattern.search(text):
+                  raise SystemExit(
+                      f"CHANGELOG.md exists but has no section heading for version {version}"
+                  )
+              print(f"Verified CHANGELOG.md contains section for {version}")
+          else:
+              print("CHANGELOG.md not present; skipping changelog section check")
+
+          print(f"Verified tag {tag} matches {csproj_path} <Version>{csproj_version}</Version>")
+          PY
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Pack deterministic NuGet package and symbols
+        env:
+          RELEASE_VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          dotnet restore src/RxDBDotNet/RxDBDotNet.csproj --locked-mode
+          dotnet pack src/RxDBDotNet/RxDBDotNet.csproj \
+            --configuration Release \
+            --no-restore \
+            --output ./artifacts/nuget \
+            -p:ContinuousIntegrationBuild=true
+
+          nupkg="artifacts/nuget/RxDBDotNet.${RELEASE_VERSION}.nupkg"
+          snupkg="artifacts/nuget/RxDBDotNet.${RELEASE_VERSION}.snupkg"
+          test -f "${nupkg}"
+          test -f "${snupkg}"
+
+          (
+            cd artifacts/nuget
+            sha256sum "RxDBDotNet.${RELEASE_VERSION}.nupkg" "RxDBDotNet.${RELEASE_VERSION}.snupkg" > SHA256SUMS.txt
+          )
+          cat artifacts/nuget/SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            artifacts/nuget/RxDBDotNet.*.nupkg
+            artifacts/nuget/RxDBDotNet.*.snupkg
+            artifacts/nuget/SHA256SUMS.txt
+
+      - name: Authenticate to NuGet.org via OIDC Trusted Publishing
+        id: nuget-login
+        if: ${{ vars.NUGET_USER != '' }}
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: Publish package and symbols to NuGet.org
+        env:
+          OIDC_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+          SECRET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          RELEASE_VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          API_KEY="${OIDC_API_KEY:-${SECRET_API_KEY:-}}"
+          if [ -z "${API_KEY}" ]; then
+            echo "::error::NuGet credentials missing: configure repository variable NUGET_USER (OIDC Trusted Publishing) or secret NUGET_API_KEY."
+            exit 1
+          fi
+          dotnet nuget push "./artifacts/nuget/RxDBDotNet.${RELEASE_VERSION}.nupkg" \
+            --api-key "${API_KEY}" \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.tag.outputs.version }}
+          IS_PRERELEASE: ${{ steps.tag.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "GitHub Release ${RELEASE_TAG} already exists; uploading assets with --clobber."
+            gh release upload "${RELEASE_TAG}" \
+              "./artifacts/nuget/RxDBDotNet.${RELEASE_VERSION}.nupkg" \
+              "./artifacts/nuget/RxDBDotNet.${RELEASE_VERSION}.snupkg" \
+              "./artifacts/nuget/SHA256SUMS.txt" \
+              --clobber
+          else
+            args=(
+              release create "${RELEASE_TAG}"
+              "./artifacts/nuget/RxDBDotNet.${RELEASE_VERSION}.nupkg"
+              "./artifacts/nuget/RxDBDotNet.${RELEASE_VERSION}.snupkg"
+              "./artifacts/nuget/SHA256SUMS.txt"
+              --title "${RELEASE_TAG}"
+              --verify-tag
+              --generate-notes
+            )
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              args+=(--prerelease)
+            fi
+            gh "${args[@]}"
+          fi

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Threading.Tasks;
+using Docker.DotNet;
 using Xunit;
 
 namespace RxDBDotNet.Tests.Setup;
@@ -7,6 +8,19 @@ namespace RxDBDotNet.Tests.Setup;
 public sealed class DockerSetupUtil : IAsyncLifetime
 {
     private readonly Lazy<Task> _initializer = new(InitializeAsyncInternal);
+
+    internal static IDockerClient CreateDockerClient()
+    {
+        var builder = new DockerClientBuilder();
+        var dockerHost = Environment.GetEnvironmentVariable("DOCKER_HOST");
+
+        if (!string.IsNullOrWhiteSpace(dockerHost))
+        {
+            builder.WithEndpoint(new Uri(dockerHost.Trim(), UriKind.Absolute));
+        }
+
+        return builder.Build();
+    }
 
     public Task InitializeAsync()
     {

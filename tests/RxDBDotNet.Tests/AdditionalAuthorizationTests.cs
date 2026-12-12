@@ -104,9 +104,14 @@ public class AdditionalAuthorizationTests : IAsyncLifetime
 
         var response = await TestContext.HttpClient.PostGqlMutationAsync(deleteWorkspace, TestContext.CancellationToken, standardUser.JwtAccessToken);
 
-        // Assert
+        // Assert: even on an authorization failure the payload's document list must be a non-null array,
+        // matching the RxDB GraphQL replication protocol.
+        response.Data.PushWorkspace.Should()
+            .NotBeNull();
         response.Data.PushWorkspace?.Workspace.Should()
-            .BeNullOrEmpty();
+            .NotBeNull("the RxDB push protocol requires the document list to be an array, never null");
+        response.Data.PushWorkspace?.Workspace.Should()
+            .BeEmpty();
         response.Data.PushWorkspace?.Errors.Should()
             .HaveCount(1);
         response.Data.PushWorkspace?.Errors?.Single()

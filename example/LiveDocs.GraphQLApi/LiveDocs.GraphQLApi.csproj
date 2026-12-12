@@ -31,7 +31,7 @@
         <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.34" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="8.0.34" />
         <PackageReference Include="RT.Comb" Version="4.1.0" />
-        <PackageReference Include="StackExchange.Redis" Version="2.13.17" />
+        <PackageReference Include="StackExchange.Redis" Version="2.13.23" />
     </ItemGroup>
 
     <!-- Analyzers-->

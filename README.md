@@ -1,451 +1,186 @@
-<!-- README.md -->
 # RxDBDotNet
 
+[![CI](https://github.com/Ziptility/RxDBDotNet/actions/workflows/ci.yml/badge.svg)](https://github.com/Ziptility/RxDBDotNet/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/Ziptility/RxDBDotNet/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Ziptility/RxDBDotNet/security/code-scanning)
 [![NuGet Version](https://img.shields.io/nuget/v/RxDBDotNet.svg)](https://www.nuget.org/packages/RxDBDotNet/)
 [![NuGet Downloads](https://img.shields.io/nuget/dt/RxDBDotNet.svg)](https://www.nuget.org/packages/RxDBDotNet/)
 [![codecov](https://codecov.io/github/Ziptility/RxDBDotNet/graph/badge.svg?token=VvuBJEsIHT)](https://codecov.io/github/Ziptility/RxDBDotNet)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-RxDBDotNet is a powerful .NET library that implements the [RxDB replication protocol](https://rxdb.info/replication.html), enabling real-time data synchronization between RxDB clients and .NET servers using GraphQL and Hot Chocolate. It extends the standard RxDB replication protocol with .NET-specific enhancements.
+**RxDBDotNet** is a .NET 8 server library that implements the [RxDB GraphQL replication protocol](https://rxdb.info/replication-graphql.html) on top of [Hot Chocolate](https://chillicream.com/docs/hotchocolate/v13) `13.x`, enabling offline-first, real-time synchronization between RxDB clients and ASP.NET Core backends.
 
-## Table of Contents
+## Features
 
-- [RxDBDotNet](#rxdbdotnet)
-  - [Table of Contents](#table-of-contents)
-  - [Key Features](#key-features)
-  - [Getting Started](#getting-started)
-    - [Installation](#installation)
-    - [Basic Usage](#basic-usage)
-  - [Advanced Features](#advanced-features)
-    - [Policy-Based Security](#policy-based-security)
-    - [Subscription Topics](#subscription-topics)
-    - [Custom Error Types](#custom-error-types)
-    - [Authentication Schemes for Subscriptions](#authentication-schemes-for-subscriptions)
-  - [Example Application](#example-application)
-    - [Prerequisites for Running the Example Application](#prerequisites-for-running-the-example-application)
-    - [Running the Full Stack](#running-the-full-stack)
-  - [Contributing](#contributing)
-  - [License](#license)
-  - [Code of Conduct](#code-of-conduct)
-  - [Security](#security)
-  - [Acknowledgments](#acknowledgments)
+- **Full RxDB Replication Protocol**: Generated `pull{Document}` queries, `push{Document}` conflict-detecting mutations, and `stream{Document}` WebSocket subscriptions for every registered document type.
+- **Sub-Millisecond Checkpoint Precision**: Dedicated `ReplicationCheckpointDateTime` GraphQL scalar emitting 7-digit fractional-second ISO-8601 checkpoints (`datetimeoffset(7)` / `.NET` tick fidelity) with tie-tolerant `(UpdatedAt, Id)` pagination and legacy 3-digit input compatibility.
+- **Defense-in-Depth Authorization**: ASP.NET Core policy enforcement across queries, mutations, and subscriptions—including upfront `Operation.Read` checks on push mutations, upfront all-operation batch write checks, and all-policy stacked evaluation.
+- **Customizable Subscriptions & Multi-Scheme Auth**: Virtual `SubscriptionResolver<TDocument>` with `IResolverContext` access for tenant isolation and per-connection filtering, topic-based event fanout, and `graphql-transport-ws` JWT/OIDC authentication supporting multiple schemes and dynamic key rotation.
+- **Protocol-Compliant Error Payloads**: Hot Chocolate mutation conventions with structured error unions (`AuthenticationError`, `UnauthorizedAccessError`, plus custom domain exceptions) and guaranteed non-null conflict arrays on mapped errors.
+- **Formally Verified & Property-Tested**: Exhaustively model-checked with TLA+/TLC (`formal/replication-protocol/RxDBReplicationProtocol.tla`) and validated with deterministic `CsCheck` property tests plus real SQL Server and Redis integration tests.
 
-## Key Features
+## Architecture Overview
 
-- 🔄 Full RxDB Protocol Support
-- 🌶️ Hot Chocolate GraphQL Integration
-- 🌐 Real-Time & Offline-First Capabilities
-- ⚡ Quick Setup with Minimal Configuration
-- 🧩 Extensible Design for Custom Types
-- ⚠️ Structured Error Handling
-- 🎯 Subscription Topic Filtering
-- 🔒 ASP.NET Core Authorization Integration
-- 🔍 GraphQL Filtering for Optimized Data Transfer
-- 🚀 Actively Developed & Community-Driven
+For each type implementing `IReplicatedDocument` registered via `AddReplicatedDocument<TDocument>()`, RxDBDotNet extends your Hot Chocolate GraphQL schema with:
 
-## Getting Started
+| Operation | Generated Field | Purpose |
+| :--- | :--- | :--- |
+| **Pull (Query)** | `pull{Document}(checkpoint, limit, where)` | Tie-tolerant `(UpdatedAt, Id)` checkpoint pagination with Hot Chocolate filtering |
+| **Push (Mutation)** | `push{Document}(input)` | Conflict detection, upfront batch authorization, server-authoritative `UpdatedAt`, and non-null conflict array responses |
+| **Live Stream (Subscription)** | `stream{Document}(headers, topics)` | Real-time `graphql-transport-ws` updates with JWT/OIDC auth, topic filtering, and optional custom `SubscriptionResolver<TDocument>` |
 
-### Installation
+## Requirements
 
-Install the RxDBDotNet package via NuGet:
+- **.NET 8.0 SDK / Runtime** (`net8.0`)
+- **Hot Chocolate `13.x`** (`HotChocolate.AspNetCore`, `HotChocolate.Data`, `HotChocolate.Types`)
+
+## Installation
 
 ```bash
 dotnet add package RxDBDotNet
 ```
 
-### Basic Usage
+## Quick Start
 
-1. Implement `IReplicatedDocument` for your document type:
-
-    ```csharp
-    public class Workspace : IReplicatedDocument
-    {
-        public required Guid Id { get; init; }
-        public required string Name { get; set; }
-        public required DateTimeOffset UpdatedAt { get; set; }
-        public required bool IsDeleted { get; set; }
-        public List<string>? Topics { get; set; }
-    }
-    ```
-
-2. Implement the document service:
-
-    ```csharp
-    public class WorkspaceService : IReplicatedDocumentService<Workspace>
-    {
-        // Implement the required methods
-        // ...
-    }
-    ```
-
-3. Configure services in `Program.cs`:
-
-    ```csharp
-    // Add your document service to the DI container
-    builder.Services
-        .AddSingleton<IReplicatedDocumentService<Workspace>, WorkspaceService>();
-
-    // Configure the Hot Chocolate GraphQL server
-    builder.Services
-        .AddGraphQLServer()
-         // Mutation conventions must be enabled for replication to work
-        .AddMutationConventions()
-        // Enable RxDBDotNet replication services
-        .AddReplication()
-        // Register the document to be replicated
-        .AddReplicatedDocument<Workspace>()
-        .AddInMemorySubscriptions();
-
-    var app = builder.Build();
-
-    app.UseWebSockets();
-    app.MapGraphQL();
-
-    app.Run();
-    ```
-
-## Advanced Features
-
-### Policy-Based Security
-
-RxDBDotNet supports policy-based security using the Microsoft.AspNetCore.Authorization infrastructure.
-
-Configuration:
-
-1. Define authorization policies:
-
-    ```csharp
-    builder.Services.AddAuthorization(options =>
-    {
-        options.AddPolicy("IsWorkspaceAdmin", policy =>
-            policy.RequireClaim("WorkspaceRole", "Admin"));
-        
-        options.AddPolicy("CanReadWorkspace", policy =>
-            policy.RequireClaim("WorkspaceRole", "Admin", "Reader"));
-    });
-    ```
-
-2. Configure security options for documents:
-
-    ```csharp
-    builder.Services
-        .AddGraphQLServer()
-        .AddReplicatedDocument<Workspace>(options =>
-        {
-            options.Security
-                .RequirePolicyToRead("CanReadWorkspace")
-                .RequirePolicy(Operation.Create | Operation.Update | Operation.Delete, "IsWorkspaceAdmin");
-        });
-    ```
-
-Policy enforcement behavior:
-
-- **Read policies also gate push mutations**: Because push conflict responses can return current server document state, any configured `Operation.Read` policies are enforced at the start of every push mutation—before reading stored documents or returning early on empty batches. When no `Operation.Read` policy is configured for a document type, push mutations enforce only any configured create, update, or delete policies.
-- **Upfront batch write authorization**: For conflict-free push batches, RxDBDotNet authorizes every required write operation (`Operation.Create`, `Operation.Update`, and `Operation.Delete` for soft deletes where `IsDeleted` is `true`) before invoking any mutating `IDocumentService<TDocument>` method, preventing partial writes on mixed batches.
-- **Stacked policies require all matches**: Registering multiple policies for the same operation on a document type evaluates every matching policy and denies access if any policy fails.
-
-### Subscription Topics
-
-RxDBDotNet supports subscription topics for fine-grained control over real-time updates.
-
-Usage:
-
-1. Specify topics when creating or updating a document:
-
-    ```csharp
-    var liveDoc = new LiveDoc
-    {
-        Id = Guid.NewGuid(),
-        Content = "New document content",
-        UpdatedAt = DateTimeOffset.UtcNow,
-        IsDeleted = false,
-        WorkspaceId = workspaceId,
-        Topics = new List<string> { $"workspace-{workspaceId}" }
-    };
-
-    await documentService.CreateAsync(liveDoc, CancellationToken.None);
-    ```
-
-2. Subscribe to specific topics:
-
-    ```graphql
-    subscription StreamLiveDocs {
-      streamLiveDoc(topics: ["workspace-123e4567-e89b-12d3-a456-426614174000"]) {
-        documents {
-          id
-          content
-          updatedAt
-          isDeleted
-          workspaceId
-        }
-        checkpoint {
-          updatedAt
-          lastDocumentId
-        }
-      }
-    }
-    ```
-
-### Custom Error Types
-
-Configure custom error types to provide more detailed error information to clients:
+### 1. Define a Replicated Document
 
 ```csharp
-builder.Services
-    .AddGraphQLServer()
-    .AddReplicatedDocument<User>(options =>
-    {
-        options.Errors = new List<Type>
-        {
-            typeof(UserNameTakenException),
-            typeof(InvalidUserNameException)
-        };
-    });
+using RxDBDotNet.Documents;
+
+public class Workspace : IReplicatedDocument
+{
+    public required Guid Id { get; init; }
+    public required string Name { get; set; }
+    public required DateTimeOffset UpdatedAt { get; set; }
+    public required bool IsDeleted { get; set; }
+    public List<string>? Topics { get; set; }
+}
 ```
 
-### Authentication Schemes for Subscriptions
+> **Note:** Keep `UpdatedAt` settable on `IReplicatedDocument` implementations so `MutationResolver<TDocument>` can overwrite untrusted client clocks with server-authoritative timestamps on every push.
 
-RxDBDotNet supports configuring multiple authentication schemes for GraphQL subscriptions over WebSocket connections. This feature provides flexibility in token validation and supports scenarios where you need to handle tokens from different authentication sources.
+### 2. Implement `IDocumentService<TDocument>`
 
-#### Basic Configuration
-
-By default, RxDBDotNet uses the standard JWT Bearer authentication scheme (`"Bearer"`). You can use this with minimal configuration:
+Implement `RxDBDotNet.Services.IDocumentService<TDocument>` for your persistence layer (see [example/LiveDocs.GraphQLApi/Services/DocumentService.cs](example/LiveDocs.GraphQLApi/Services/DocumentService.cs) for a complete EF Core implementation):
 
 ```csharp
-builder.Services
-    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(options =>
-    {
-        options.TokenValidationParameters = // ... your token validation parameters
-    });
+using RxDBDotNet.Services;
+
+public sealed class WorkspaceService : IDocumentService<Workspace>
+{
+    public IQueryable<Workspace> GetQueryableDocuments() => /* AsNoTracking() queryable */;
+    public Task<List<Workspace>> ExecuteQueryAsync(IQueryable<Workspace> query, CancellationToken ct) => /* materialize query */;
+    public Task<Workspace?> GetDocumentByIdAsync(Guid id, CancellationToken ct) => /* fetch by ID or null */;
+    public Task<Workspace> CreateDocumentAsync(Workspace document, CancellationToken ct) => /* stage insert */;
+    public Task<Workspace> UpdateDocumentAsync(Workspace document, CancellationToken ct) => /* stage update */;
+    public Task<Workspace> MarkAsDeletedAsync(Workspace document, CancellationToken ct) => /* stage soft delete */;
+    public bool AreDocumentsEqual(Workspace document1, Workspace document2) => /* content equality */;
+    public Task SaveChangesAsync(CancellationToken ct) => /* commit atomically & publish events */;
+}
+```
+
+### 3. Register Replication Services in `Program.cs`
+
+```csharp
+using RxDBDotNet.Extensions;
+using RxDBDotNet.Security;
+using RxDBDotNet.Services;
+
+builder.Services.AddScoped<IDocumentService<Workspace>, WorkspaceService>();
 
 builder.Services
     .AddGraphQLServer()
+    .AddAuthorization()
+    // Mutation conventions must be enabled for replication push payloads
     .AddMutationConventions()
-    .AddReplication() // Uses default Bearer scheme
-```
-
-#### Custom Authentication Schemes
-
-You can configure multiple authentication schemes to validate subscription tokens:
-
-```csharp
-// Configure multiple JWT Bearer schemes
-builder.Services
-    .AddAuthentication()
-    .AddJwtBearer("Bearer", options => 
+    .AddReplication()
+    // Register with default SubscriptionResolver<Workspace>
+    .AddReplicatedDocument<Workspace>(options =>
     {
-        options.Audience = "DefaultAudience";
-        options.TokenValidationParameters = // ... default scheme parameters
+        options.Security
+            .RequirePolicyToRead("CanReadWorkspace")
+            .RequirePolicy(Operation.Create | Operation.Update | Operation.Delete, "IsWorkspaceAdmin");
     })
-    .AddJwtBearer("CustomScheme", options =>
-    {
-        options.Audience = "CustomAudience";
-        options.TokenValidationParameters = // ... custom scheme parameters
-    });
+    // Or register with a custom SubscriptionResolver<TDocument> subclass for per-connection filtering
+    // .AddReplicatedDocument<Workspace, WorkspaceSubscriptionResolver>()
+    .AddInMemorySubscriptions(); // Use AddRedisSubscriptions(...) for multi-instance deployments
 
-// Configure RxDBDotNet to use both schemes
-builder.Services
-    .AddGraphQLServer()
-    .AddMutationConventions()
-    .AddReplication(options => 
-    {
-        options.Security
-            .TryAddSubscriptionAuthenticationScheme("CustomScheme");
-        // The default "Bearer" scheme is already included
-    });
+var app = builder.Build();
+
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseWebSockets();
+app.MapGraphQL();
+
+app.Run();
 ```
 
-When a client attempts to establish a WebSocket connection, RxDBDotNet will:
-1. Try to validate the token using each configured scheme in order
-2. Accept the connection with the first scheme that successfully validates the token
-3. Reject the connection if no scheme can validate the token
+For full server setup, custom error types, and client integration details, see [docs/getting-started.md](docs/getting-started.md).
 
-#### OIDC Support
+## Security & Authorization Highlights
 
-The subscription authentication system fully supports OpenID Connect configuration, including dynamic key retrieval and rotation:
+- **Read policies gate push mutations**: Any `Operation.Read` policy configured on a document type is enforced before reading stored documents or returning early on empty push batches, preventing unauthorized conflict-response disclosure.
+- **Upfront all-operation batch write authorization**: Conflict-free mixed batches (`Create`, `Update`, and soft `Delete`) authorize every required write operation before invoking any mutating `IDocumentService<TDocument>` method, preventing partial writes.
+- **Stacked policies evaluate all matches**: Registering multiple policies for the same operation requires every matching policy to succeed.
+- **Non-null push conflict arrays**: Mapped errors (`AuthenticationError`, `UnauthorizedAccessError`, and custom `DocumentOptions<TDocument>.Errors`) always return `[]` for the push payload's document field instead of `null`.
+- **Host persistence responsibilities**: Production `IDocumentService<TDocument>` implementations must enforce optimistic concurrency control (or serialized transactions) and commit-order timestamps under MVCC databases.
 
-```csharp
-builder.Services
-    .AddAuthentication()
-    .AddJwtBearer("OidcScheme", options =>
-    {
-        options.Authority = "https://your-identity-provider.com";
-        options.Audience = "your-api";
-        options.RequireHttpsMetadata = true;
-    });
+See [docs/security-model.md](docs/security-model.md) and [docs/authentication-and-subscriptions.md](docs/authentication-and-subscriptions.md) for the complete security and authentication specification.
 
-builder.Services
-    .AddGraphQLServer()
-    .AddMutationConventions()
-    .AddReplication(options => 
-    {
-        options.Security
-            .TryAddSubscriptionAuthenticationScheme("OidcScheme");
-    });
+## 7-Digit Checkpoint Precision
+
+`Checkpoint.UpdatedAt` and `{Document}InputCheckpoint.UpdatedAt` use the dedicated `ReplicationCheckpointDateTime` scalar (`CheckpointDateTimeType`), emitting seven fractional-second digits (`yyyy-MM-ddTHH:mm:ss.fffffffZ`) so sub-millisecond `.NET` `DateTimeOffset` and SQL Server `datetimeoffset(7)` values round-trip without truncation while retaining compatibility with legacy 3-digit inputs. Document `UpdatedAt` fields remain on Hot Chocolate's standard `DateTime` scalar.
+
+Clients should treat `response.checkpoint` as an opaque resume token and echo it verbatim rather than deriving checkpoints from document `updatedAt` fields or `Date.prototype.toISOString()`. See [docs/checkpoint-precision.md](docs/checkpoint-precision.md).
+
+## Formal Verification & Property Testing
+
+RxDBDotNet pairs its test suite with an executable TLA+ protocol specification ([formal/replication-protocol/RxDBReplicationProtocol.tla](formal/replication-protocol/RxDBReplicationProtocol.tla)) verified by TLC via [`./scripts/check_tla.sh`](scripts/check_tla.sh):
+
+- **`Protocol.cfg`** exhaustively verifies six safety invariants (`TypeOK`, `NoUnauthorizedDisclosure`, `NoPartialBatchWrite`, `NoLostCommittedUpdate`, `CheckpointMonotonicity`, `NoSkippedDocumentAcrossTies`) and two liveness properties (`EventualPullTermination`, `EventualClientConvergence`) with deadlock checking enabled.
+- **Five `Finding*.cfg` counterexamples** mechanically prove that relaxing read-before-push, upfront batch write authorization, host OCC, commit-order timestamps, or full checkpoint precision violates the corresponding protocol guarantee.
+- **Deterministic `CsCheck` property tests** ([tests/RxDBDotNet.Tests/ReplicationPropertyTests.cs](tests/RxDBDotNet.Tests/ReplicationPropertyTests.cs)) validate scalar serialization, tie-tolerant pull pagination, and push authorization/atomicity across randomized scenarios with anti-vacuity witnesses.
+
+See [docs/formal-verification.md](docs/formal-verification.md) for details and instructions on running TLC locally.
+
+## Full-Stack Example Application
+
+The `example/` directory provides a complete local-first stack using Docker Compose (no .NET Aspire dependency):
+
+- [example/docker-compose.yml](example/docker-compose.yml): SQL Server 2022 (`127.0.0.1:1146`) and Redis 7 (`localhost:6380`).
+- [example/LiveDocs.GraphQLApi](example/LiveDocs.GraphQLApi): .NET 8 GraphQL API using RxDBDotNet (`http://localhost:5414/graphql`, `/health`).
+- [example/livedocs-client](example/livedocs-client): Next.js + RxDB frontend (`http://localhost:3000`).
+
+Prerequisites: `.NET 8.0 SDK`, `Node.js 22+`, `npm`, and Docker (or a compatible container runtime with Compose).
+
+```bash
+# 1. Start SQL Server and Redis from the repository root
+docker compose -f example/docker-compose.yml up -d
+
+# 2. Run the GraphQL API (http://localhost:5414/graphql)
+dotnet run --project example/LiveDocs.GraphQLApi
+
+# 3. In another terminal, start the Next.js RxDB client (http://localhost:3000)
+cd example/livedocs-client
+npm ci
+npm run dev
 ```
 
-The system will automatically:
-- Retrieve OIDC configuration from the authority
-- Use the latest signing keys
-- Handle key rotation without requiring application restarts
+Override `ConnectionStrings__sqldata` or `ConnectionStrings__redis` if you customize local ports or `MSSQL_SA_PASSWORD`. For client query builders and replication wiring details, see [example/livedocs-client/README.md](example/livedocs-client/README.md).
 
-#### Client Usage
+## Documentation
 
-Clients should include the JWT token in the WebSocket connection initialization:
+- [Getting Started](docs/getting-started.md) — Server setup, `IDocumentService<TDocument>`, generated schema, and custom errors.
+- [Authentication and Subscriptions](docs/authentication-and-subscriptions.md) — WebSocket JWT/OIDC multi-scheme auth, topic filtering, and custom `SubscriptionResolver<TDocument>` subclasses.
+- [Security Model](docs/security-model.md) — Policy enforcement guarantees, non-null error payloads, and host persistence contracts.
+- [Checkpoint Precision](docs/checkpoint-precision.md) — `ReplicationCheckpointDateTime` 7-digit precision, `(UpdatedAt, Id)` tie traversal, and client echo rules.
+- [Formal Verification](docs/formal-verification.md) — TLA+/TLC model checking, contract boundaries, and `CsCheck` property tests.
+- [Migrating from v1 to v2](docs/migration-v1-to-v2.md) — Breaking changes and upgrade checklist for `v2.0.0`.
 
-```typescript
-const client = createClient({
-  url: 'ws://your-api/graphql',
-  connectionParams: {
-    headers: {
-      Authorization: `Bearer ${jwtToken}`
-    }
-  }
-});
-```
+## Community & Governance
 
-#### Error Handling
-
-The subscription authentication system provides detailed error information:
-
-- If authentication fails, the WebSocket connection is closed with code 4403 (Forbidden)
-- Error details are included in the close message
-- Connection attempts are logged for debugging purposes
-
-## Example Application
-
-The `example` directory contains a full-stack application demonstrating RxDBDotNet usage in a real-world scenario:
-
-- `example/livedocs-client`: A Next.js frontend app using RxDB with RxDBDotNet
-- `example/LiveDocs.GraphQLApi`: A .NET 8 GraphQL API using RxDBDotNet
-- `example/docker-compose.yml`: Local SQL Server 2022 and Redis services for the example stack
-
-For more details on running and debugging the example client app, see the [livedocs-client README](example/livedocs-client/README.md).
-
-### Prerequisites for Running the Example Application
-
-To run the example application, you'll need the following installed:
-
-- Node.js (v22 LTS or later)
-- npm
-- .NET 8.0 SDK
-- Docker (or compatible container runtime with Docker Compose)
-
-> Note:
->
-> - Docker Compose runs the local SQL Server (`127.0.0.1:1146`) and Redis (`localhost:6380`) instances used by `example/LiveDocs.GraphQLApi`.
-
-### Running the Full Stack
-
-1. Start SQL Server and Redis from the repository root:
-
-    ```bash
-    docker compose -f example/docker-compose.yml up -d
-    ```
-
-2. Run the GraphQL API:
-
-    ```bash
-    dotnet run --project example/LiveDocs.GraphQLApi
-    ```
-
-    The GraphQL API listens at `http://localhost:5414/graphql` (health check at `http://localhost:5414/health`). Override `ConnectionStrings:sqldata` (for example via the `ConnectionStrings__sqldata` environment variable) and `ConnectionStrings:redis` (`ConnectionStrings__redis`) if you customize the local services or `MSSQL_SA_PASSWORD`.
-
-3. In another terminal, start the Next.js client:
-
-    ```bash
-    cd example/livedocs-client
-    npm ci
-    npm run dev
-    ```
-
-4. Access the frontend at `http://localhost:3000` and the GraphQL API at `http://localhost:5414/graphql`.
-
-## RxDB Replication Protocol Details
-
-RxDBDotNet implements the RxDB replication protocol with additional error handling conventions:
-
-1. **Document-Level Replication**: Supports the git-like replication model for local changes and server state merging.
-
-2. **Transfer-Level Protocol**:
-   - **Pull Handler**: Implemented via the `Pull` query with checkpoint-based iteration.
-   - **Push Handler**: Implemented via the `Push` mutation for client-side writes and conflict detection.
-   - **Event Stream**: Implemented via the `Stream` subscription for real-time updates.
-
-3. **Checkpoint Iteration**: Supports efficient data synchronization using checkpoints.
-
-4. **Data Layout**:
-   - Ensures documents are sortable by their last write time (`UpdatedAt`).
-   - Uses soft deletes (`IsDeleted` flag) instead of physical deletion.
-
-5. **Conflict Handling**: Implements server-side conflict detection during push operations.
-
-6. **Offline-First Support**: Allows clients to continue operations offline and sync when back online.
-
-7. **Advanced Error Handling**: Utilizes Hot Chocolate GraphQL mutation conventions for detailed error information.
-
-## Custom Implementations for RxDB Clients
-
-RxDBDotNet requires custom implementations for RxDB clients due to its advanced features and integration with Hot Chocolate GraphQL. These customizations include:
-
-1. **Custom Query Builders**:
-   - Pull Query Builder: Supports Hot Chocolate's filtering capabilities for efficient and selective data synchronization.
-   - Push Query Builder: Adapts to Hot Chocolate's mutation conventions for sending local changes to the server.
-
-2. **Subscription Topics and Pull Stream Builder**: Enables fine-grained control over real-time updates, allowing clients to subscribe to specific subsets of data.
-
-These customizations enable RxDB clients to effectively communicate with RxDBDotNet backends, leveraging advanced features like filtered synchronization and topic-based real-time updates.
-
-For detailed examples and explanations of these custom implementations, including code snippets and usage guidelines, please refer to the [Example Client App README](example/livedocs-client/README.md#advanced-rxdbdotnet-features).
-
-## Security Considerations
-
-### Server-Side Timestamp Overwriting
-
-RxDBDotNet implements a [crucial security measure](https://rxdb.info/replication.html#security) to prevent potential issues with untrusted client-side clocks. The server always overwrites the `UpdatedAt` timestamp with its own server-side timestamp for document creation or update requests. This ensures:
-
-1. The integrity of the document's timeline is maintained.
-2. Potential time-based attacks or inconsistencies due to client clock discrepancies are mitigated.
-3. The server maintains authoritative control over the timestamp for all document changes.
-
-This security measure is implemented in the `MutationResolver<TDocument>` class. Developers should be aware that any client-provided `UpdatedAt` value will be ignored and replaced with the server's timestamp.
-
-Important: While the `IReplicatedDocument` interface defines `UpdatedAt` with both a getter and a setter, developers should not manually set this property in their application code. Always rely on the server to set the correct `UpdatedAt` value during replication operations. The setter is present solely to allow the server to overwrite the timestamp as a security measure.
-
-## Contributing
-
-We welcome contributions to RxDBDotNet! Here's how you can contribute:
-
-1. Fork the repository.
-2. Create a new branch (`git checkout -b feature/amazing-feature`).
-3. Make your changes.
-4. Commit your changes using [Conventional Commits](https://www.conventionalcommits.org/) syntax.
-5. Push to the branch (`git push origin feature/amazing-feature`).
-6. Open a Pull Request with a title that follows the Conventional Commits syntax.
-
-Please ensure your code meets our coding standards and includes appropriate tests and documentation.
-
-We use squash merges for all pull requests. The pull request title will be used as the commit message in the main branch, so it must follow the Conventional Commits syntax.
-
-Please refer to our [Contributing Guide](CONTRIBUTING.md) for more detailed guidelines.
-
-## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Code of Conduct
-
-This project adheres to the Contributor Covenant [Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code.
-
-## Security
-
-Please see our [Security Policy](SECURITY.md) for information on reporting security vulnerabilities and which versions are supported.
-
-## Acknowledgments
-
-- Thanks to the RxDB project for inspiring this .NET implementation.
-- Thanks to the Hot Chocolate team for their excellent GraphQL server implementation.
-
----
-
-Ready to dive in? [Get started](#getting-started) or [contribute](#contributing) to shape the future of .NET-based data replication!
+- [Contributing Guide](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md)
+- [Changelog](CHANGELOG.md)
+- [Governance](GOVERNANCE.md)
+- [Security Policy](SECURITY.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [MIT License](LICENSE)

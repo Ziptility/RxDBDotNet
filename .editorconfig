@@ -7,43 +7,6 @@ root = true
 [*]
 indent_style = space
 
-# ReSharper properties
-resharper_csharp_insert_final_newline = true
-resharper_csharp_max_line_length = 150
-resharper_csharp_wrap_after_invocation_lpar = false
-resharper_csharp_wrap_arguments_style = wrap_if_long
-resharper_csharp_wrap_before_binary_opsign = true
-resharper_csharp_wrap_parameters_style = chop_if_long
-resharper_initializer_braces = next_line_shifted_2
-resharper_instance_members_qualify_declared_in = base_class
-resharper_keep_existing_arrangement = false
-resharper_max_enum_members_on_line = 1
-resharper_max_formal_parameters_on_line = 2
-resharper_max_invocation_arguments_on_line = 4
-resharper_parentheses_redundancy_style = remove
-resharper_wrap_parameters_style = wrap_if_long
-# resharper_csharp_wrap_lines = false
-resharper_keep_existing_declaration_parens_arrangement = false
-resharper_keep_existing_embedded_block_arrangement = false
-resharper_keep_existing_expr_member_arrangement = false
-resharper_keep_existing_linebreaks = false
-resharper_keep_existing_switch_expression_arrangement = false
-resharper_place_accessorholder_attribute_on_same_line = false
-resharper_place_field_attribute_on_same_line = false
-resharper_place_linq_into_on_new_line = false
-resharper_place_simple_embedded_statement_on_same_line = false
-resharper_place_simple_initializer_on_single_line = false
-resharper_wrap_after_declaration_lpar = true
-resharper_wrap_after_invocation_lpar = false
-resharper_wrap_arguments_style = wrap_if_long
-resharper_wrap_array_initializer_style = chop_always
-resharper_wrap_before_linq_expression = true
-resharper_wrap_chained_binary_expressions = chop_if_long
-resharper_wrap_chained_method_calls = chop_always
-resharper_wrap_linq_expressions = chop_always
-resharper_wrap_object_and_collection_initializer_style = chop_always
-resharper_wrap_property_pattern = wrap_if_long
-
 # Microsoft .NET properties
 csharp_new_line_before_members_in_object_initializers = true
 csharp_new_line_before_open_brace = all

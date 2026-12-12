@@ -1,6 +1,6 @@
 ---
 name: rxdb-dotnet-verification
-description: End-to-end local verification runbook for Ziptility/RxDBDotNet covering lockfile and secret guards, Release build and NuGet pack, unit/CsCheck/Docker integration tests, TLA+/TLC model checking, and example client verification.
+description: End-to-end local verification runbook for Ziptility/RxDBDotNet covering lockfile, secret, and 100% coverage guards, Release build and NuGet pack, unit/CsCheck/Docker integration tests, TLA+/TLC model checking, and example client verification.
 ---
 
 # RxDBDotNet Verification Runbook
@@ -82,7 +82,7 @@ dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
 python3 -B scripts/check_coverage.py
 ```
 
-- `scripts/check_coverage.py` fails closed if line or branch coverage drops below `100.00%` in either `src/RxDBDotNet/` or `src/RxDBDotNet.SqlServer/`, if either package is missing from `coverage.info`, or if any `InternalsVisibleTo` or `[ExcludeFromCodeCoverage]` appears in `src/`.
+- `scripts/check_coverage.py` fails closed if line or branch coverage drops below `100.00%` in either `src/RxDBDotNet/` or `src/RxDBDotNet.SqlServer/`, if either package is missing from `coverage.info`, or if any `InternalsVisibleTo` or `[ExcludeFromCodeCoverage]` appears in `src/` or root MSBuild `*.props`/`*.targets` files.
 - Tests must exercise only the public API surface (never direct resolver/scalar instantiation or mocked `IResolverContext`). Remove unreachable dead code instead of adding implementation-detail tests.
 - If an earlier run changed the example database schema, recreate the reusable `rxdbdotnet_test_db` and `rxdbdotnet_test_redis` containers before re-running.
 

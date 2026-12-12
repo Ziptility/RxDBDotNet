@@ -7,14 +7,25 @@ using LiveDocs.GraphQLApi.Models.Entities;
 using LiveDocs.GraphQLApi.Models.Replication;
 using LiveDocs.GraphQLApi.Security;
 using Microsoft.EntityFrameworkCore;
+using RxDBDotNet.SqlServer;
 
 namespace LiveDocs.GraphQLApi.Infrastructure;
 
 public static class LiveDocsDbInitializer
 {
+    private const string EnsureRowVersionColumnsSql = """
+        IF OBJECT_ID(N'dbo.Workspaces', N'U') IS NOT NULL AND COL_LENGTH(N'dbo.Workspaces', N'RowVersion') IS NULL
+            ALTER TABLE [dbo].[Workspaces] ADD [RowVersion] rowversion NOT NULL;
+        IF OBJECT_ID(N'dbo.Users', N'U') IS NOT NULL AND COL_LENGTH(N'dbo.Users', N'RowVersion') IS NULL
+            ALTER TABLE [dbo].[Users] ADD [RowVersion] rowversion NOT NULL;
+        IF OBJECT_ID(N'dbo.LiveDocs', N'U') IS NOT NULL AND COL_LENGTH(N'dbo.LiveDocs', N'RowVersion') IS NULL
+            ALTER TABLE [dbo].[LiveDocs] ADD [RowVersion] rowversion NOT NULL;
+        """;
+
     public static async Task InitializeAsync()
     {
         await using var dbContext = new LiveDocsDbContext();
+        dbContext.ValidateSqlServerReplicationModel();
 
         // Retry transient startup failures while SQL Server finishes initializing
         var strategy = new SqlServerRetryingExecutionStrategy(
@@ -33,6 +44,9 @@ public static class LiveDocsDbInitializer
             {
                 // ignore this error; the db exists
             }
+
+            await dbContext.Database.ExecuteSqlRawAsync(EnsureRowVersionColumnsSql);
+            await dbContext.Database.EnableReadCommittedSnapshotAsync();
 
             if (!await dbContext.Workspaces.AnyAsync())
             {

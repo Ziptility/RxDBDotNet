@@ -3,13 +3,15 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
+using System.Diagnostics.CodeAnalysis;
+using RxDBDotNet.SqlServer;
 
 namespace LiveDocs.GraphQLApi.Models.Entities;
 
 /// <summary>
 ///     Base class for an entity that is replicated via RxDBDotNet.
 /// </summary>
-public abstract class ReplicatedEntity
+public abstract class ReplicatedEntity : ISqlServerReplicatedEntity
 {
     /// <summary>
     /// The primary key for this entity.
@@ -35,6 +37,17 @@ public abstract class ReplicatedEntity
     /// </summary>
     [Required]
     public required DateTimeOffset UpdatedAt { get; set; }
+
+    /// <summary>
+    /// The SQL Server <c>rowversion</c> concurrency token used for optimistic concurrency control
+    /// and <c>MIN_ACTIVE_ROWVERSION()</c> pull visibility.
+    /// </summary>
+    [Timestamp]
+    [SuppressMessage(
+        "Performance",
+        "CA1819:Properties should not return arrays",
+        Justification = "EF Core SQL Server rowversion/timestamp concurrency tokens require byte[].")]
+    public byte[] RowVersion { get; set; } = [];
 
     /// <summary>
     /// A list of topics to publish events to when an instance is upserted.

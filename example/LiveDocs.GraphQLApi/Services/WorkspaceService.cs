@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using LiveDocs.GraphQLApi.Data;
 using LiveDocs.GraphQLApi.Models.Entities;
 using LiveDocs.GraphQLApi.Models.Replication;
-using Microsoft.EntityFrameworkCore;
 using RT.Comb;
 using RxDBDotNet.Services;
 
@@ -15,15 +14,14 @@ namespace LiveDocs.GraphQLApi.Services;
 
 public class WorkspaceService : DocumentService<Workspace, ReplicatedWorkspace>
 {
-    private readonly LiveDocsDbContext _dbContext;
-    public WorkspaceService(LiveDocsDbContext dbContext, IEventPublisher eventPublisher) : base(dbContext, eventPublisher)
+    public WorkspaceService(LiveDocsDbContext dbContext, IEventPublisher eventPublisher)
+        : base(dbContext, eventPublisher)
     {
-        _dbContext = dbContext;
     }
 
-    public override IQueryable<ReplicatedWorkspace> GetQueryableDocuments()
+    protected override IQueryable<ReplicatedWorkspace> ProjectToDocuments(IQueryable<Workspace> query)
     {
-        return _dbContext.Set<Workspace>().AsNoTracking().Select(workspace => new ReplicatedWorkspace
+        return query.Select(workspace => new ReplicatedWorkspace
         {
             Id = workspace.ReplicatedDocumentId,
             Name = workspace.Name,
@@ -33,12 +31,6 @@ public class WorkspaceService : DocumentService<Workspace, ReplicatedWorkspace>
             Topics = workspace.Topics.Select(t => t.Name).ToList(),
 #pragma warning restore RCS1077 // Optimize LINQ method call
         });
-    }
-
-    protected override Task<Workspace> GetEntityByDocumentIdAsync(Guid documentId, CancellationToken cancellationToken)
-    {
-        return _dbContext.Workspaces
-            .SingleAsync(ld => ld.ReplicatedDocumentId == documentId, cancellationToken);
     }
 
     protected override ReplicatedWorkspace MapToDocument(Workspace entityToMap)

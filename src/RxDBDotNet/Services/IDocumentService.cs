@@ -151,4 +151,24 @@ public interface IDocumentService<TDocument> where TDocument : class, IReplicate
     /// <param name="cancellationToken">A token to cancel the operation if needed.</param>
     /// <returns>A task representing the asynchronous save operation.</returns>
     Task SaveChangesAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Executes a push operation within an optional persistence-level transaction or execution strategy.
+    /// </summary>
+    /// <remarks>
+    /// Providers that require transactional conflict detection, optimistic concurrency token capture,
+    /// execution strategy retries, or post-commit event publishing can override this method to wrap
+    /// document categorization and persistence in a single unit of work.
+    /// The default implementation invokes <paramref name="pushAction"/> directly for backwards compatibility.
+    /// </remarks>
+    /// <param name="pushAction">The delegate that categorizes and persists the push batch.</param>
+    /// <param name="cancellationToken">A token to cancel the operation if needed.</param>
+    /// <returns>A task representing the asynchronous push operation, returning any conflicting documents.</returns>
+    Task<List<TDocument>> ExecutePushAsync(
+        Func<CancellationToken, Task<List<TDocument>>> pushAction,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(pushAction);
+        return pushAction(cancellationToken);
+    }
 }

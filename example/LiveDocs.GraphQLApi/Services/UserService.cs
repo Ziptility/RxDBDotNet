@@ -23,9 +23,9 @@ public class UserService : DocumentService<User, ReplicatedUser>
         _dbContext = dbContext;
     }
 
-    public override IQueryable<ReplicatedUser> GetQueryableDocuments()
+    protected override IQueryable<ReplicatedUser> ProjectToDocuments(IQueryable<User> query)
     {
-        return _dbContext.Set<User>().AsNoTracking().Select(user => new ReplicatedUser
+        return query.Select(user => new ReplicatedUser
         {
             Id = user.ReplicatedDocumentId,
             FirstName = user.FirstName,
@@ -42,13 +42,10 @@ public class UserService : DocumentService<User, ReplicatedUser>
         });
     }
 
-    protected override Task<User> GetEntityByDocumentIdAsync(Guid documentId, CancellationToken cancellationToken)
+    protected override IQueryable<User> IncludeEntityNavigations(IQueryable<User> query)
     {
-        return _dbContext.Users
-            // Include the workspace entity in the query
-            // so that the document can be mapped to a ReplicatedUser
-            .Include(ld => ld.Workspace)
-            .SingleAsync(ld => ld.ReplicatedDocumentId == documentId, cancellationToken);
+        // Include the workspace entity so the entity can be mapped to a ReplicatedUser.
+        return query.Include(user => user.Workspace);
     }
 
     protected override ReplicatedUser MapToDocument(User entityToMap)

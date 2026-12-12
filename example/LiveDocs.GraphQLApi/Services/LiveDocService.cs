@@ -23,9 +23,9 @@ public class LiveDocService : DocumentService<LiveDoc, ReplicatedLiveDoc>
         _dbContext = dbContext;
     }
 
-    public override IQueryable<ReplicatedLiveDoc> GetQueryableDocuments()
+    protected override IQueryable<ReplicatedLiveDoc> ProjectToDocuments(IQueryable<LiveDoc> query)
     {
-        return _dbContext.Set<LiveDoc>().AsNoTracking().Select(liveDoc => new ReplicatedLiveDoc
+        return query.Select(liveDoc => new ReplicatedLiveDoc
         {
             Id = liveDoc.ReplicatedDocumentId,
             Content = liveDoc.Content,
@@ -39,14 +39,12 @@ public class LiveDocService : DocumentService<LiveDoc, ReplicatedLiveDoc>
         });
     }
 
-    protected override Task<LiveDoc> GetEntityByDocumentIdAsync(Guid documentId, CancellationToken cancellationToken)
+    protected override IQueryable<LiveDoc> IncludeEntityNavigations(IQueryable<LiveDoc> query)
     {
-        return _dbContext.LiveDocs
-            // Include the owner and workspace entities in the query
-            // so that the document can be mapped to a ReplicatedLiveDoc
+        // Include the owner and workspace entities so the entity can be mapped to a ReplicatedLiveDoc.
+        return query
             .Include(ld => ld.Owner)
-            .Include(ld => ld.Workspace)
-            .SingleAsync(ld => ld.ReplicatedDocumentId == documentId, cancellationToken);
+            .Include(ld => ld.Workspace);
     }
 
     protected override ReplicatedLiveDoc MapToDocument(LiveDoc entityToMap)

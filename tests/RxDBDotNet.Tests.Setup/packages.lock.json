@@ -1197,6 +1197,7 @@
           "Microsoft.EntityFrameworkCore.SqlServer": "[8.0.34, )",
           "RT.Comb": "[4.1.0, )",
           "RxDBDotNet": "[1.2.1, )",
+          "RxDBDotNet.SqlServer": "[1.2.1, )",
           "StackExchange.Redis": "[2.13.23, )"
         }
       },
@@ -1210,6 +1211,13 @@
           "Microsoft.EntityFrameworkCore": "[8.0.34, )",
           "Microsoft.EntityFrameworkCore.Analyzers": "[8.0.34, )",
           "System.Text.Json": "[8.0.6, )"
+        }
+      },
+      "rxdbdotnet.sqlserver": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.EntityFrameworkCore.SqlServer": "[8.0.34, )",
+          "RxDBDotNet": "[1.2.1, )"
         }
       }
     }

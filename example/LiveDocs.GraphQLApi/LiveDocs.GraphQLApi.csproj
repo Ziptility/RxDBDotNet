@@ -27,7 +27,7 @@
     <ItemGroup>
         <PackageReference Include="HotChocolate.AspNetCore.Authorization" Version="13.9.21" />
         <PackageReference Include="HotChocolate.Subscriptions.Redis" Version="13.9.21" />
-        <PackageReference Include="HotChocolate.Types.Scalars" Version="13.9.21" />
+        <PackageReference Include="HotChocolate.Types.Scalars" Version="16.8.2" />
         <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.34" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="8.0.34" />
         <PackageReference Include="RT.Comb" Version="4.1.0" />

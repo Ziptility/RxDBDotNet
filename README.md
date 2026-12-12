@@ -131,11 +131,17 @@ Configuration:
         .AddGraphQLServer()
         .AddReplicatedDocument<Workspace>(options =>
         {
-            options.Security = new SecurityOptions()
+            options.Security
                 .RequirePolicyToRead("CanReadWorkspace")
-                .RequirePolicyToWrite("IsWorkspaceAdmin");
+                .RequirePolicy(Operation.Create | Operation.Update | Operation.Delete, "IsWorkspaceAdmin");
         });
     ```
+
+Policy enforcement behavior:
+
+- **Read policies also gate push mutations**: Because push conflict responses can return current server document state, any configured `Operation.Read` policies are enforced at the start of every push mutation—before reading stored documents or returning early on empty batches. When no `Operation.Read` policy is configured for a document type, push mutations enforce only any configured create, update, or delete policies.
+- **Upfront batch write authorization**: For conflict-free push batches, RxDBDotNet authorizes every required write operation (`Operation.Create`, `Operation.Update`, and `Operation.Delete` for soft deletes where `IsDeleted` is `true`) before invoking any mutating `IDocumentService<TDocument>` method, preventing partial writes on mixed batches.
+- **Stacked policies require all matches**: Registering multiple policies for the same operation on a document type evaluates every matching policy and denies access if any policy fails.
 
 ### Subscription Topics
 

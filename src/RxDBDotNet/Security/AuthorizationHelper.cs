@@ -19,6 +19,7 @@ public sealed class AuthorizationHelper(IAuthorizationService? authorizationServ
 {
     /// <summary>
     /// Authorizes a user for a specific document operation based on provided security options.
+    /// Every policy requirement matching the document operation must succeed.
     /// </summary>
     /// <typeparam name="TDocument">The type of the document being operated on.</typeparam>
     /// <param name="currentUser">The current user attempting the operation.</param>

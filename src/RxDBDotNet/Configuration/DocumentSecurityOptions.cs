@@ -30,7 +30,8 @@ public sealed class DocumentSecurityOptions<TDocument> where TDocument : IReplic
     }
 
     /// <summary>
-    /// Requires a specified policy to be met in order to read the replicated document.
+    /// Requires a specified policy to be met for <see cref="Operation.Read"/> access to the replicated document,
+    /// including pulls, subscriptions, and push mutations.
     /// </summary>
     /// <param name="policy">The policy that must be met for read access.</param>
     /// <returns>The current <see cref="DocumentSecurityOptions{TDocument}"/> instance for method chaining.</returns>
@@ -62,6 +63,9 @@ public sealed class DocumentSecurityOptions<TDocument> where TDocument : IReplic
     /// <summary>
     /// Requires a specified policy to be met for the given operations on the replicated document.
     /// </summary>
+    /// <remarks>
+    /// Multiple policies may be registered for the same operation; every matching policy must succeed.
+    /// </remarks>
     /// <param name="operations">The operations to which the policy applies. This can be a combination of Operation flags.</param>
     /// <param name="policy">The policy that must be met for the specified operations.</param>
     /// <returns>The current <see cref="DocumentSecurityOptions{TDocument}"/> instance for method chaining.</returns>

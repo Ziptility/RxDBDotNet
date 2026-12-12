@@ -4,6 +4,7 @@ updates:
   - package-ecosystem: "nuget"
     directories:
       - "/src/RxDBDotNet"
+      - "/src/RxDBDotNet.SqlServer"
       - "/example/LiveDocs.GraphQLApi"
       - "/tests/RxDBDotNet.TestModelGenerator"
       - "/tests/RxDBDotNet.Tests"

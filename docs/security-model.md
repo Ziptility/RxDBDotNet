@@ -84,24 +84,33 @@ Per the [RxDB Replication Security guidelines](https://rxdb.info/replication.htm
 
 ## Host Persistence Contracts
 
-RxDBDotNet is persistence-agnostic and delegates storage to your `IDocumentService<TDocument>`. Formal TLC verification ([Formal Verification](formal-verification.md)) establishes four host-side responsibilities required for end-to-end safety in production:
+Core `RxDBDotNet` is database-agnostic and delegates storage to `IDocumentService<TDocument>`. In `v2.0.0`, **SQL Server** is natively supported and tested via the companion **`RxDBDotNet.SqlServer`** package, which satisfies the OCC (`FindingTOCTOU.cfg`), RCSI commit-order visibility (`FindingCommitOrder.cfg`), and post-commit event publishing contracts out of the box while keeping core `RxDBDotNet` open for community-contributed providers on other databases.
+
+Formal TLC verification ([Formal Verification](formal-verification.md)) establishes four host-side responsibilities required for end-to-end safety in production:
 
 ### 1. Optimistic Concurrency Control (OCC) or Serialized Transactions (`FindingTOCTOU.cfg`)
 
-`MutationResolver<TDocument>` reads stored state during `CategorizeDocumentsAsync` (`GetDocumentByIdAsync`) and commits mutations later in `SaveChangesAsync`. Without concurrency control, two concurrent push mutations reading the same version can both pass categorization, causing the second commit to silently overwrite the first (**TOCTOU lost update**).
+`MutationResolver<TDocument>` wraps `CategorizeDocumentsAsync` (`GetDocumentByIdAsync`) and `ApplyChangesAsync` (`SaveChangesAsync`) inside `IDocumentService<TDocument>.ExecutePushAsync(...)` (after `Operation.Read` succeeds) and catches `DocumentConcurrencyException` outside `ExecutePushAsync` to re-read committed server state and return clean RxDB conflict rows (never returning an empty conflict array after a rolled-back concurrency error). Without concurrency control, two concurrent push mutations reading the same version can both pass categorization, causing the second commit to silently overwrite the first (**TOCTOU lost update**).
 
-**Required mitigation:** Protect writes in your `IDocumentService<TDocument>` using one of:
+**How `RxDBDotNet.SqlServer` enforces this:**
 
-- **Optimistic concurrency tokens**: Configure an EF Core concurrency token (such as SQL Server `rowversion` / `[Timestamp]` or a monotonically incremented version column) checked against the version read during `GetDocumentByIdAsync`, surfacing concurrency conflicts instead of blind last-write overwrites.
-- **Row-locked or serializable transactions**: Scope categorization and commit within an atomic database transaction holding row update locks (`UPDLOCK`/`FOR UPDATE`) or `SERIALIZABLE` isolation.
+- Fails closed on startup/construction if any `ISqlServerReplicatedEntity` lacks a SQL Server `rowversion` concurrency token (`[Timestamp]` / `.IsRowVersion()`).
+- Captures each entity's `RowVersion` atomically in `GetDocumentByIdAsync`, applies it as EF Core `OriginalValue` on update/soft-delete, executes pushes inside a retrying execution strategy + `ReadCommitted` SQL Server transaction, and translates both `DbUpdateConcurrencyException` and SQL Server duplicate-create errors (`2627`/`2601` on `ReplicatedDocumentId`) into `DocumentConcurrencyException`.
 
-### 2. Monotonic Commit-Order `UpdatedAt` Timestamps (`FindingCommitOrder.cfg`)
+**Required mitigation for custom non-SQL-Server providers:** Protect writes in your `IDocumentService<TDocument>` using optimistic concurrency tokens or row-locked/serializable transactions inside `ExecutePushAsync`, throwing `DocumentConcurrencyException` (carrying conflicting document IDs) after rollback instead of performing blind last-write overwrites.
+
+### 2. Monotonic Commit-Order `UpdatedAt` Visibility (`FindingCommitOrder.cfg`)
 
 Under MVCC / snapshot isolation databases (such as SQL Server Read Committed Snapshot Isolation or PostgreSQL), `MutationResolver<TDocument>` assigns `UpdatedAt = DateTimeOffset.UtcNow` *before* `SaveChangesAsync`. If Transaction B receives a slightly later `UpdatedAt` and commits before Transaction A, a concurrent pull query can observe Transaction B, advance its checkpoint to B's `UpdatedAt`, and permanently skip Transaction A once A commits.
 
-**Required mitigation for strict zero-skip replication under concurrent writes:**
+**How `RxDBDotNet.SqlServer` enforces this:**
 
-- Override `UpdatedAt` at commit visibility order (for example via a commit-serialized timestamp allocator or database commit-order mechanism), **or**
+- Filters `GetQueryableDocuments()` pulls natively with `[RowVersion] < MIN_ACTIVE_ROWVERSION()` (`FilterVisibleToPull`) so RCSI pulls never observe rows written after the oldest uncommitted write transaction.
+- Stamps `UpdatedAt` atomically on SQL Server using `SYSDATETIMEOFFSET()` inside the active write transaction and refreshes in-memory entities before emitting post-commit subscription events.
+
+**Required mitigation for custom non-SQL-Server providers requiring strict zero-skip replication under concurrent writes:**
+
+- Override `UpdatedAt` at commit visibility order (for example via a database commit-order mechanism or transaction-visibility watermark equivalent to SQL Server's `MIN_ACTIVE_ROWVERSION()`), **or**
 - Serialize commits per replicated collection/partition, **or**
 - Apply a commit-lag watermark on `GetQueryableDocuments()` so pulls only observe transactions older than the maximum active write duration.
 

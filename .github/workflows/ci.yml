@@ -80,6 +80,11 @@ jobs:
             --no-build \
             --no-restore \
             --output ./artifacts/nuget-check
+          dotnet pack ./src/RxDBDotNet.SqlServer/RxDBDotNet.SqlServer.csproj \
+            --configuration Release \
+            --no-build \
+            --no-restore \
+            --output ./artifacts/nuget-check
           rm -rf ./artifacts/nuget-check
 
       - name: Run tests with coverage

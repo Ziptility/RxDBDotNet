@@ -38,11 +38,16 @@ dotnet pack src/RxDBDotNet/RxDBDotNet.csproj \
   --no-build \
   --no-restore \
   --output ./artifacts/nuget-check
+dotnet pack src/RxDBDotNet.SqlServer/RxDBDotNet.SqlServer.csproj \
+  --configuration Release \
+  --no-build \
+  --no-restore \
+  --output ./artifacts/nuget-check
 rm -rf ./artifacts/nuget-check
 ```
 
 - All warnings and Roslyn/Roslynator/Meziantou/AsyncFixer/SecurityCodeScan diagnostics are errors (`TreatWarningsAsErrors=true`, `AnalysisMode=All`).
-- Confirm `dotnet pack` succeeds cleanly (this also validates that root `README.md` packages properly as `<PackageReadmeFile>`).
+- Confirm `dotnet pack` succeeds cleanly for both `RxDBDotNet` and `RxDBDotNet.SqlServer` (validating that both root `README.md` and `src/RxDBDotNet.SqlServer/README.md` package properly as `<PackageReadmeFile>`).
 - If `tests/RxDBDotNet.Tests/Model/GraphQLTestModel.cs` shows only line-ending drift after build, restore it:
 
 ```bash
@@ -64,7 +69,7 @@ dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
 
 ### Full Test Suite (SQL Server 2022 + Redis Containers)
 
-Ensure Docker is running (`docker info`), then run the complete suite with coverage:
+Ensure Docker is running (`docker info`), then run the complete suite (including `SqlServerConcurrencyAndVisibilityTests`, `SubscriptionTopicFilteringTests`, and `CustomSubscriptionResolverIntegrationTests`) with coverage:
 
 ```bash
 dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \

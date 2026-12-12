@@ -15,6 +15,12 @@ This guide walks through integrating **RxDBDotNet** into an ASP.NET Core + Hot C
 dotnet add package RxDBDotNet
 ```
 
+`v2.0.0` natively supports and is tested against **SQL Server** via the companion `RxDBDotNet.SqlServer` package (recommended for all SQL Server backends; core `RxDBDotNet` stays database-agnostic so contributors can build additional database provider packages):
+
+```bash
+dotnet add package RxDBDotNet.SqlServer
+```
+
 If you enable GraphQL policy enforcement (`.AddAuthorization()`) or multi-instance Redis subscriptions (`.AddRedisSubscriptions(...)`), also install the matching Hot Chocolate `13.x` packages (matching the `HotChocolate` version referenced by your `RxDBDotNet` package, e.g., `13.9.21`):
 
 ```bash
@@ -50,7 +56,25 @@ Key contract details:
 
 ## 3. Implement `IDocumentService<TDocument>`
 
-`RxDBDotNet.Services.IDocumentService<TDocument>` bridges RxDBDotNet resolvers to your database or repository:
+### Option A: First-Class SQL Server Provider (`RxDBDotNet.SqlServer`, Recommended for SQL Server)
+
+`v2.0.0` provides first-class, integration-tested SQL Server support through `RxDBDotNet.SqlServer`:
+
+1. Implement `ISqlServerReplicatedEntity` on your EF Core entity with a `[Timestamp]` / `.IsRowVersion()` `byte[] RowVersion` concurrency token.
+2. Call `modelBuilder.ConfigureSqlServerReplication()` in `DbContext.OnModelCreating`, enable `READ_COMMITTED_SNAPSHOT ON` (`await dbContext.Database.EnableReadCommittedSnapshotAsync()`), and validate startup configuration fail-closed (`dbContext.ValidateSqlServerReplicationModel()`).
+3. Inherit `SqlServerDocumentService<TDbContext, TEntity, TDocument>` and implement `ProjectToDocuments`, `MapToDocument`, `Update`, and `CreateAsync` (plus optional `GetBaseEntityQuery` for tenant predicates and `IncludeEntityNavigations` for `.Include(...)`).
+
+`SqlServerDocumentService` automatically handles:
+
+- **Fail-closed startup validation** verifying every replicated entity configures a SQL Server `rowversion` concurrency token and replication database functions.
+- **RowVersion OCC & duplicate-create conflict translation**: captures `RowVersion` during `GetDocumentByIdAsync`, applies it as EF Core `OriginalValue` before updates/soft-deletes, runs pushes inside a retrying execution strategy + `ReadCommitted` transaction via `ExecutePushAsync`, and translates both `DbUpdateConcurrencyException` and SQL Server `2627`/`2601` duplicate-create races into `DocumentConcurrencyException` so `MutationResolver<TDocument>` returns clean RxDB conflict rows.
+- **RCSI `MIN_ACTIVE_ROWVERSION()` pull visibility & DB-side `SYSDATETIMEOFFSET()` timestamps**: filters pull queries natively with `[RowVersion] < MIN_ACTIVE_ROWVERSION()` and stamps `UpdatedAt` atomically inside the SQL Server transaction before publishing post-commit subscription events.
+
+See [src/RxDBDotNet.SqlServer/README.md](../src/RxDBDotNet.SqlServer/README.md) and [example/LiveDocs.GraphQLApi/Services/DocumentService.cs](../example/LiveDocs.GraphQLApi/Services/DocumentService.cs) for the complete SQL Server setup.
+
+### Option B: Custom `IDocumentService<TDocument>` (Other Databases)
+
+Core `RxDBDotNet` remains database-agnostic so you can implement `RxDBDotNet.Services.IDocumentService<TDocument>` for any data store:
 
 | Method | Responsibility |
 | :--- | :--- |
@@ -62,10 +86,9 @@ Key contract details:
 | `MarkAsDeletedAsync(doc, ct)` | Stage a soft delete (`IsDeleted = true`). Do not physically delete the row. |
 | `AreDocumentsEqual(a, b)` | Perform deep content equality used to compare the server's current document against `AssumedMasterState` for conflict detection. |
 | `SaveChangesAsync(ct)` | Atomically commit all staged mutations in a single transaction, then publish change events via `IEventPublisher`. |
+| `ExecutePushAsync(pushAction, ct)` | *(Default interface method)* Optionally wrap push categorization and persistence in a transaction / execution strategy, throwing `DocumentConcurrencyException` after rollback so `MutationResolver<TDocument>` re-reads committed server state as clean RxDB conflicts. |
 
-See [example/LiveDocs.GraphQLApi/Services/DocumentService.cs](../example/LiveDocs.GraphQLApi/Services/DocumentService.cs) for an end-to-end Entity Framework Core reference implementation.
-
-> **Production persistence contracts:** Before deploying to production under concurrent writers, review the optimistic concurrency control (OCC) and commit-order timestamp contracts in [Security Model](security-model.md#host-persistence-contracts).
+> **Production persistence contracts:** Before deploying a custom provider to production under concurrent writers, review the optimistic concurrency control (OCC) and commit-order visibility/timestamp contracts in [Security Model](security-model.md#host-persistence-contracts).
 
 ### Publishing Live Subscription Events
 

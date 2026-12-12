@@ -16,6 +16,7 @@
 - **Defense-in-Depth Authorization**: ASP.NET Core policy enforcement across queries, mutations, and subscriptions—including upfront `Operation.Read` checks on push mutations, upfront all-operation batch write checks, and all-policy stacked evaluation.
 - **Customizable Subscriptions & Multi-Scheme Auth**: Virtual `SubscriptionResolver<TDocument>` with `IResolverContext` access for tenant isolation and per-connection filtering, topic-based event fanout, and `graphql-transport-ws` JWT/OIDC authentication supporting multiple schemes and dynamic key rotation.
 - **Protocol-Compliant Error Payloads**: Hot Chocolate mutation conventions with structured error unions (`AuthenticationError`, `UnauthorizedAccessError`, plus custom domain exceptions) and guaranteed non-null conflict arrays on mapped errors.
+- **First-Class SQL Server Provider (`RxDBDotNet.SqlServer`)**: `v2.0.0` natively supports and is tested against SQL Server via the companion `RxDBDotNet.SqlServer` package—enforcing mandatory `RowVersion` optimistic concurrency control (`ExecutePushAsync` / `DocumentConcurrencyException` -> clean RxDB conflicts), RCSI `MIN_ACTIVE_ROWVERSION()` pull visibility, and database-side `SYSDATETIMEOFFSET()` timestamps—while core `RxDBDotNet` stays database-agnostic so contributors can build providers for additional databases.
 - **Formally Verified & Property-Tested**: Exhaustively model-checked with TLA+/TLC (`formal/replication-protocol/RxDBReplicationProtocol.tla`) and validated with deterministic `CsCheck` property tests plus real SQL Server and Redis integration tests.
 
 ## Architecture Overview
@@ -39,6 +40,14 @@ For each type implementing `IReplicatedDocument` registered via `AddReplicatedDo
 dotnet add package RxDBDotNet
 ```
 
+For **SQL Server** (the natively supported and integration-tested database provider in `v2.0.0`), also install the companion `RxDBDotNet.SqlServer` package:
+
+```bash
+dotnet add package RxDBDotNet.SqlServer
+```
+
+Core `RxDBDotNet` stays database-agnostic (`IDocumentService<TDocument>`, `ExecutePushAsync`, `DocumentConcurrencyException`) so applications and community contributors can integrate additional databases without taking a SQL Server dependency.
+
 When using `.AddAuthorization()` on `AddGraphQLServer()`, also install `HotChocolate.AspNetCore.Authorization` (`13.x`). For multi-instance Redis subscriptions (`.AddRedisSubscriptions(...)`), install `HotChocolate.Subscriptions.Redis` (`13.x`).
 
 ## Quick Start
@@ -60,9 +69,11 @@ public class Workspace : IReplicatedDocument
 
 > **Note:** Keep `UpdatedAt` settable on `IReplicatedDocument` implementations so `MutationResolver<TDocument>` can overwrite untrusted client clocks with server-authoritative timestamps on every push.
 
-### 2. Implement `IDocumentService<TDocument>`
+### 2. Implement `IDocumentService<TDocument>` (or Use `RxDBDotNet.SqlServer`)
 
-Implement `RxDBDotNet.Services.IDocumentService<TDocument>` for your persistence layer (see [example/LiveDocs.GraphQLApi/Services/DocumentService.cs](https://github.com/Ziptility/RxDBDotNet/blob/main/example/LiveDocs.GraphQLApi/Services/DocumentService.cs) for a complete EF Core implementation):
+On **SQL Server**, inherit `SqlServerDocumentService<TDbContext, TEntity, TDocument>` from [`RxDBDotNet.SqlServer`](https://github.com/Ziptility/RxDBDotNet/blob/main/src/RxDBDotNet.SqlServer/README.md) (implementing `ISqlServerReplicatedEntity` with a `[Timestamp] byte[] RowVersion` token, calling `modelBuilder.ConfigureSqlServerReplication()`, and enabling `READ_COMMITTED_SNAPSHOT ON`). It enforces `RowVersion` optimistic concurrency control, translates concurrent update/delete and duplicate-create (`2627`/`2601`) races into clean RxDB conflicts, filters pulls with `RowVersion < MIN_ACTIVE_ROWVERSION()`, stamps `UpdatedAt` via SQL Server `SYSDATETIMEOFFSET()`, and publishes subscription events strictly post-commit. See [example/LiveDocs.GraphQLApi/Services/DocumentService.cs](https://github.com/Ziptility/RxDBDotNet/blob/main/example/LiveDocs.GraphQLApi/Services/DocumentService.cs) for the complete reference implementation.
+
+For other databases, implement `RxDBDotNet.Services.IDocumentService<TDocument>` directly (optionally overriding `ExecutePushAsync` and throwing `DocumentConcurrencyException` on write races):
 
 ```csharp
 using RxDBDotNet.Services;
@@ -77,6 +88,7 @@ public sealed class WorkspaceService : IDocumentService<Workspace>
     public Task<Workspace> MarkAsDeletedAsync(Workspace document, CancellationToken ct) => /* stage soft delete */;
     public bool AreDocumentsEqual(Workspace document1, Workspace document2) => /* content equality */;
     public Task SaveChangesAsync(CancellationToken ct) => /* commit atomically & publish events */;
+    // Optional: override ExecutePushAsync to wrap categorization + persistence in a transaction/execution strategy
 }
 ```
 
@@ -124,7 +136,7 @@ For full server setup, custom error types, and client integration details, see [
 - **Upfront all-operation batch write authorization**: Conflict-free mixed batches (`Create`, `Update`, and soft `Delete`) authorize every required write operation before invoking any mutating `IDocumentService<TDocument>` method, preventing partial writes.
 - **Stacked policies evaluate all matches**: Registering multiple policies for the same operation requires every matching policy to succeed.
 - **Non-null push conflict arrays**: Mapped errors (`AuthenticationError`, `UnauthorizedAccessError`, and custom `DocumentOptions<TDocument>.Errors`) always return `[]` for the push payload's document field instead of `null`.
-- **Host persistence responsibilities**: Production `IDocumentService<TDocument>` implementations must enforce optimistic concurrency control (or serialized transactions) and commit-order timestamps under MVCC databases.
+- **Database provider & persistence responsibilities**: In `v2.0.0`, SQL Server is natively supported and tested via `RxDBDotNet.SqlServer` (`RowVersion` OCC, RCSI `MIN_ACTIVE_ROWVERSION()` pull visibility, and database-side `SYSDATETIMEOFFSET()` timestamps). Custom `IDocumentService<TDocument>` implementations for other databases must enforce equivalent optimistic concurrency control (or serialized transactions) and commit-order visibility/timestamps.
 
 See [docs/security-model.md](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/security-model.md) and [docs/authentication-and-subscriptions.md](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/authentication-and-subscriptions.md) for the complete security and authentication specification.
 

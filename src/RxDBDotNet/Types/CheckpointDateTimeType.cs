@@ -40,8 +40,20 @@ public sealed class CheckpointDateTimeType : DateTimeType
     /// <inheritdoc />
     public override bool TrySerialize(object? runtimeValue, out object? resultValue)
     {
-        resultValue = SerializeWithFullPrecision((DateTimeOffset)runtimeValue!);
-        return true;
+        if (runtimeValue is DateTimeOffset dateTimeOffset)
+        {
+            resultValue = SerializeWithFullPrecision(dateTimeOffset);
+            return true;
+        }
+
+        if (runtimeValue is DateTime dateTime)
+        {
+            resultValue = SerializeWithFullPrecision(
+                new DateTimeOffset(dateTime.ToUniversalTime(), TimeSpan.Zero));
+            return true;
+        }
+
+        return base.TrySerialize(runtimeValue, out resultValue);
     }
 
     private static string SerializeWithFullPrecision(DateTimeOffset value)

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -49,21 +50,31 @@ def _find_repo_root() -> Path:
     return root
 
 
-def normalize_source_path(raw_sf: str) -> str:
+def normalize_source_path(raw_sf: str, repo_root: Path | None = None) -> str:
     """Normalize SourceLink URLs, OS paths, or relative paths to canonical 'src/...' POSIX form."""
     path = raw_sf.strip().replace("\\", "/")
-    if path.startswith("./"):
+    while path.startswith("./"):
         path = path[2:]
+
+    if repo_root is not None:
+        candidates: list[str] = []
+        for candidate_root in (Path(os.path.abspath(repo_root)), repo_root.resolve()):
+            root_posix = candidate_root.as_posix().rstrip("/")
+            if root_posix and root_posix not in candidates:
+                candidates.append(root_posix)
+        for root_posix in candidates:
+            prefix = f"{root_posix}/"
+            if path.startswith(prefix):
+                return path[len(prefix) :]
+
     marker = "/src/"
-    idx = path.find(marker)
+    idx = path.rfind(marker)
     if idx >= 0:
         return path[idx + 1 :]
-    if path.startswith("src/"):
-        return path
     return path
 
 
-def parse_lcov(lcov_path: Path) -> list[FileCoverage]:
+def parse_lcov(lcov_path: Path, repo_root: Path | None = None) -> list[FileCoverage]:
     if not lcov_path.is_file():
         raise ValueError(f"Coverage report does not exist or is not a regular file: {lcov_path}")
 
@@ -89,7 +100,7 @@ def parse_lcov(lcov_path: Path) -> list[FileCoverage]:
                 raise ValueError(f"Malformed LCOV at {lcov_path}:{line_no}: empty SF: record")
             current = FileCoverage(
                 raw_sf=sf_value,
-                normalized_path=normalize_source_path(sf_value),
+                normalized_path=normalize_source_path(sf_value, repo_root=repo_root),
             )
             continue
 
@@ -184,10 +195,9 @@ def scan_forbidden_src_attributes(repo_root: Path) -> list[str]:
         raise ValueError(f"Source directory does not exist: {src_dir}")
 
     candidate_files: list[tuple[Path, str]] = []
-    for root_msbuild in ("Directory.Build.props", "Directory.Build.targets"):
-        root_file = repo_root / root_msbuild
-        if root_file.is_file():
-            candidate_files.append((root_file, root_msbuild))
+    for root_file in sorted(repo_root.iterdir()):
+        if root_file.is_file() and root_file.suffix.lower() in {".props", ".targets"}:
+            candidate_files.append((root_file, root_file.name))
 
     for path in sorted(src_dir.rglob("*")):
         if not path.is_file():
@@ -310,9 +320,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        repo_root = Path(args.repo_root).resolve() if args.repo_root else _find_repo_root()
+        repo_root_arg = Path(args.repo_root) if args.repo_root else _find_repo_root()
+        repo_root = repo_root_arg.resolve()
         lcov_path = resolve_lcov_path(repo_root, args.lcov)
-        records = parse_lcov(lcov_path)
+        records = parse_lcov(lcov_path, repo_root=repo_root_arg)
         violations, summary = evaluate_coverage(records, repo_root)
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"coverage-gate-error: {exc}", file=sys.stderr)

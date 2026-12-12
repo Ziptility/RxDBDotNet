@@ -648,28 +648,27 @@ public sealed class SqlServerConcurrencyAndVisibilityTests : IAsyncLifetime
         var topics = workspace.Topics?.Value ?? [workspaceId.ToString("D")];
         throwOnceFlag.Arm(workspaceId);
 
-        var result = await PostPushWorkspaceAsync(
-        [
-            new
+        var pushRow = new
+        {
+            assumedMasterState = new
             {
-                assumedMasterState = new
-                {
-                    id = workspaceId,
-                    name = workspace.Name!.Value,
-                    updatedAt = workspace.UpdatedAt!.Value.ToUniversalTime().ToString("O"),
-                    isDeleted = workspace.IsDeleted!.Value,
-                    topics,
-                },
-                newDocumentState = new
-                {
-                    id = workspaceId,
-                    name = $"emp-{Guid.NewGuid():N}"[..24],
-                    updatedAt = DateTimeOffset.UtcNow.ToString("O"),
-                    isDeleted = false,
-                    topics,
-                },
+                id = workspaceId,
+                name = workspace.Name!.Value,
+                updatedAt = workspace.UpdatedAt!.Value.ToUniversalTime().ToString("O"),
+                isDeleted = workspace.IsDeleted!.Value,
+                topics,
             },
-        ]);
+            newDocumentState = new
+            {
+                id = workspaceId,
+                name = $"emp-{Guid.NewGuid():N}"[..24],
+                updatedAt = DateTimeOffset.UtcNow.ToString("O"),
+                isDeleted = false,
+                topics,
+            },
+        };
+
+        var result = await PostPushWorkspaceAsync([null, pushRow, pushRow]);
 
         result.TopLevelErrorCount.Should().Be(0, result.RawBody);
         result.PayloadErrorCount.Should().Be(0, result.RawBody);

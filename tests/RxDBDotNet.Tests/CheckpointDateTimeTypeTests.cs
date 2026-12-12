@@ -8,10 +8,12 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using HotChocolate;
 using HotChocolate.Execution;
+using HotChocolate.Types;
 using Microsoft.Extensions.DependencyInjection;
 using RxDBDotNet.Documents;
 using RxDBDotNet.Extensions;
 using RxDBDotNet.Services;
+using RxDBDotNet.Types;
 
 namespace RxDBDotNet.Tests;
 
@@ -257,6 +259,74 @@ public sealed class CheckpointDateTimeTypeTests
         errors.GetArrayLength().Should().BeGreaterThan(0);
     }
 
+    [Fact]
+    public async Task GraphQLField_WithDateTimeAndNullRuntimeValues_ShouldSerializeSevenDigitUtcAndNull()
+    {
+        var executor = await BuildExecutorAsync([]);
+        var utcDateTime = new DateTime(2026, 3, 31, 12, 2, 1, DateTimeKind.Utc).AddTicks(4_900_045);
+        var localDateTime = utcDateTime.ToLocalTime();
+
+        const string query = """
+            query {
+              typedUtcDateTimeField
+              typedLocalDateTimeField
+              nullRuntimeValueField
+            }
+            """;
+
+        var result = await executor.ExecuteAsync(query);
+        using var json = JsonDocument.Parse(result.ToJson());
+
+        json.RootElement.TryGetProperty("errors", out _).Should().BeFalse(json.RootElement.GetRawText());
+        var data = json.RootElement.GetProperty("data");
+        data.GetProperty("typedUtcDateTimeField").GetString().Should().Be("2026-03-31T12:02:01.4900045Z");
+
+        var localFieldRaw = data.GetProperty("typedLocalDateTimeField").GetString();
+        localFieldRaw.Should().NotBeNull();
+        localFieldRaw.Should().Contain(".4900045");
+        DateTimeOffset.Parse(localFieldRaw!, CultureInfo.InvariantCulture)
+            .UtcTicks.Should().Be(new DateTimeOffset(utcDateTime, TimeSpan.Zero).UtcTicks);
+
+        data.GetProperty("nullRuntimeValueField").ValueKind.Should().Be(JsonValueKind.Null);
+
+        var scalar = executor.Schema.GetType<ScalarType>("ReplicationCheckpointDateTime");
+        scalar.TrySerialize(utcDateTime, out var utcSerialized).Should().BeTrue();
+        utcSerialized.Should().Be("2026-03-31T12:02:01.4900045Z");
+        scalar.TrySerialize(localDateTime, out var localSerialized).Should().BeTrue();
+        localSerialized.Should().Be("2026-03-31T12:02:01.4900045Z");
+        scalar.TrySerialize(null, out var nullSerialized).Should().BeTrue();
+        nullSerialized.Should().BeNull();
+        scalar.Serialize(null).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GraphQLField_WithInvalidRuntimeValue_ShouldFailWithSerializationException()
+    {
+        var executor = await BuildExecutorAsync([]);
+
+        const string query = """
+            query {
+              invalidRuntimeValueField
+            }
+            """;
+
+        var result = await executor.ExecuteAsync(query);
+        var queryResult = result.ExpectQueryResult();
+        var error = queryResult.Errors.Should().ContainSingle().Subject;
+        error.Message.Should().Contain("ReplicationCheckpointDateTime");
+        error.Exception.Should().BeNull();
+
+        using var json = JsonDocument.Parse(result.ToJson());
+        json.RootElement.TryGetProperty("errors", out var errors).Should().BeTrue(json.RootElement.GetRawText());
+        errors.GetArrayLength().Should().Be(1);
+
+        var scalar = executor.Schema.GetType<ScalarType>("ReplicationCheckpointDateTime");
+        scalar.TrySerialize(42, out var invalidSerialized).Should().BeFalse();
+        invalidSerialized.Should().BeNull();
+        var act = () => scalar.Serialize(42);
+        act.Should().Throw<SerializationException>();
+    }
+
     private static ScalarCheckpointDoc CreateDocument(DateTimeOffset updatedAt) =>
         new()
         {
@@ -285,6 +355,7 @@ public sealed class CheckpointDateTimeTypeTests
             .AddMutationConventions()
             .AddReplication()
             .AddReplicatedDocument<ScalarCheckpointDoc>()
+            .AddTypeExtension<ScalarContractQueryExtension>()
             .AddInMemorySubscriptions();
 
         return await services.BuildServiceProvider().GetRequestExecutorAsync();
@@ -318,6 +389,30 @@ public sealed class CheckpointDateTimeTypeTests
             ids,
             cp.GetProperty("lastDocumentId").GetString(),
             cp.GetProperty("updatedAt").GetString());
+    }
+
+    private sealed class ScalarContractQueryExtension : ObjectTypeExtension
+    {
+        protected override void Configure(IObjectTypeDescriptor descriptor)
+        {
+            descriptor.Name(OperationTypeNames.Query);
+
+            descriptor.Field("typedUtcDateTimeField")
+                .Type<CheckpointDateTimeType>()
+                .Resolve(_ => new DateTime(2026, 3, 31, 12, 2, 1, DateTimeKind.Utc).AddTicks(4_900_045));
+
+            descriptor.Field("typedLocalDateTimeField")
+                .Type<CheckpointDateTimeType>()
+                .Resolve(_ => new DateTime(2026, 3, 31, 12, 2, 1, DateTimeKind.Utc).AddTicks(4_900_045).ToLocalTime());
+
+            descriptor.Field("nullRuntimeValueField")
+                .Type<CheckpointDateTimeType>()
+                .Resolve(_ => (object?)null);
+
+            descriptor.Field("invalidRuntimeValueField")
+                .Type<CheckpointDateTimeType>()
+                .Resolve(_ => (object)42);
+        }
     }
 
     private sealed record PullPage(

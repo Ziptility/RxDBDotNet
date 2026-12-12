@@ -7,7 +7,7 @@ This guide covers HTTP and WebSocket authentication, multi-scheme JWT/OIDC valid
 Pull queries (`pull{Document}`) and push mutations (`push{Document}`) run over standard ASP.NET Core HTTP pipelines:
 
 1. Configure ASP.NET Core authentication (`AddAuthentication` / `AddJwtBearer`) and authorization policies (`AddAuthorization` / `AddAuthorizationBuilder`).
-2. Call `.AddAuthorization()` on `IRequestExecutorBuilder` (`builder.Services.AddGraphQLServer().AddAuthorization()`).
+2. Install `HotChocolate.AspNetCore.Authorization` (`13.x`, matching your Hot Chocolate version) and call `.AddAuthorization()` on `IRequestExecutorBuilder` (`builder.Services.AddGraphQLServer().AddAuthorization()`).
 3. Ensure `app.UseAuthentication()` and `app.UseAuthorization()` run before `app.MapGraphQL()`.
 
 ## WebSocket Subscription Authentication (`graphql-transport-ws`)
@@ -233,4 +233,4 @@ builder.Services
 
 - **No constructor injection**: Following Hot Chocolate `13.x` resolver conventions, do not inject services through the `SubscriptionResolver<TDocument>` constructor. Resolve DI services dynamically via `context.Services.GetRequiredService<T>()` inside `DocumentChangedStream`.
 - **Single-document events**: When projecting or filtering multi-document bulks in custom `IEventPublisher` implementations, construct a new `DocumentPullBulk<TDocument>` containing only the documents authorized for that subscriber rather than yielding the unfiltered bulk.
-- **Scale-out backplane**: Use `AddRedisSubscriptions(...)` in multi-instance deployments so mutations committed on one node stream reliably to WebSocket subscribers connected to other nodes.
+- **Scale-out backplane**: Use `AddRedisSubscriptions(...)` (from `HotChocolate.Subscriptions.Redis` `13.x`) in multi-instance deployments so mutations committed on one node stream reliably to WebSocket subscribers connected to other nodes.

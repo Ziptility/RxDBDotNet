@@ -5,14 +5,21 @@ This guide walks through integrating **RxDBDotNet** into an ASP.NET Core + Hot C
 ## Prerequisites
 
 - **.NET 8.0 SDK** (`net8.0`)
-- **Hot Chocolate `13.x`** (installed transitively via `RxDBDotNet`)
-- **Event broker for subscriptions**: `AddInMemorySubscriptions()` for single-instance development or `AddRedisSubscriptions(...)` for multi-instance production deployments
+- **Hot Chocolate `13.x`** (core packages `HotChocolate.AspNetCore`, `HotChocolate.Data`, `HotChocolate.Types`, and in-memory subscriptions are installed transitively via `RxDBDotNet`; install `HotChocolate.AspNetCore.Authorization` `13.x` when calling `.AddAuthorization()` on `IRequestExecutorBuilder`)
+- **Event broker for subscriptions**: `AddInMemorySubscriptions()` (included transitively) for single-instance development or `AddRedisSubscriptions(...)` (requires `HotChocolate.Subscriptions.Redis` `13.x`) for multi-instance production deployments
 - **Optional (for the example app)**: Docker Compose and Node.js `22.x`
 
 ## 1. Install the NuGet Package
 
 ```bash
 dotnet add package RxDBDotNet
+```
+
+If you enable GraphQL policy enforcement (`.AddAuthorization()`) or multi-instance Redis subscriptions (`.AddRedisSubscriptions(...)`), also install the matching Hot Chocolate `13.x` packages (matching the `HotChocolate` version referenced by your `RxDBDotNet` package, e.g., `13.9.21`):
+
+```bash
+dotnet add package HotChocolate.AspNetCore.Authorization --version 13.9.21
+dotnet add package HotChocolate.Subscriptions.Redis --version 13.9.21
 ```
 
 ## 2. Define a Replicated Document

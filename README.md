@@ -39,6 +39,8 @@ For each type implementing `IReplicatedDocument` registered via `AddReplicatedDo
 dotnet add package RxDBDotNet
 ```
 
+When using `.AddAuthorization()` on `AddGraphQLServer()`, also install `HotChocolate.AspNetCore.Authorization` (`13.x`). For multi-instance Redis subscriptions (`.AddRedisSubscriptions(...)`), install `HotChocolate.Subscriptions.Redis` (`13.x`).
+
 ## Quick Start
 
 ### 1. Define a Replicated Document

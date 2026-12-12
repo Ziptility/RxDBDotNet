@@ -76,7 +76,7 @@ ClientPerms(c) ==
       [] c = "writerA" -> {"Read", "Create", "Update", "Delete"}
       [] c = "writerB" -> {"Read", "Create", "Update", "Delete"}
 
-\* Per-subscriber topic/scope filter (modeled per document; v1.2.1 SubscriptionResolver filters
+\* Per-subscriber topic/scope filter (modeled per document; default SubscriptionResolver filters
 \* whole DocumentPullBulk payloads via Exists(...) relying on DefaultEventPublisher single-doc bulks)
 ClientSubTopics(c) ==
     CASE c = "unauth"  -> {}
@@ -342,7 +342,7 @@ Init ==
 \* PullClients/Subscribers and "Read" \in ClientPerms, reflecting
 \* GraphQLBuilderExtensions.AddReadAuthorizationIfNecessary):
 \*   - EnforceReadBeforeCategorize = TRUE  -> target v2.0.0: denied upfront with zero disclosure.
-\*   - EnforceReadBeforeCategorize = FALSE -> current v1.2.1: CategorizeDocumentsAsync returns stored doc 1.
+\*   - EnforceReadBeforeCategorize = FALSE -> current main: CategorizeDocumentsAsync returns stored doc 1.
 UnauthSecurityProbe ==
     /\ ~unauthProbed
     /\ pushTx["unauth"].stage = "Idle"
@@ -511,7 +511,7 @@ WriterPushStart(w) ==
                    checkpointMonotonicityOk, pullRedeliveryToggle>>
 
 \* Step 2 of Push: ApplyChangesAsync (authorize writes, stage IDocumentService mutations,
-\* and stamp UpdatedAt before commit under TimestampMode = "BeforeCommit", matching v1.2.1).
+\* and stamp UpdatedAt before commit under TimestampMode = "BeforeCommit", matching current main).
 PushApply(c) ==
     /\ pushTx[c].stage = "Categorized"
     /\ LET tx        == pushTx[c]

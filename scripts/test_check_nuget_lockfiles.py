@@ -13,6 +13,36 @@ import unittest
 from pathlib import Path
 
 GUARD_PATH = Path(__file__).with_name("check-nuget-lockfiles.py")
+STRIPPED_GIT_ENV_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_PREFIX",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+    }
+)
+
+
+def _isolated_git_env(overrides: dict[str, str] | None = None) -> dict[str, str]:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in STRIPPED_GIT_ENV_VARS
+        and not key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    if overrides:
+        env.update(overrides)
+    return env
 
 
 class NuGetLockfileBijectionGuardTests(unittest.TestCase):
@@ -20,9 +50,7 @@ class NuGetLockfileBijectionGuardTests(unittest.TestCase):
         self._tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmpdir.cleanup)
         self.repo = Path(self._tmpdir.name)
-        self._git_env = os.environ.copy()
-        self._git_env["GIT_CONFIG_NOSYSTEM"] = "1"
-        self._git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+        self._git_env = _isolated_git_env()
 
         self._git("init", "--quiet")
         self._git("config", "user.email", "lockfile-guard-test@example.invalid")
@@ -54,7 +82,7 @@ class NuGetLockfileBijectionGuardTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, "-B", str(GUARD_PATH), *args],
             cwd=cwd or self.repo,
-            env=env,
+            env=self._git_env if env is None else env,
             capture_output=True,
             text=True,
             check=False,
@@ -385,9 +413,7 @@ class NuGetLockfileBijectionGuardTests(unittest.TestCase):
 
         # Missing git binary fails closed.
         with tempfile.TemporaryDirectory() as empty_path:
-            env = {k: v for k, v in os.environ.items() if k != "PATH"}
-            env["PATH"] = empty_path
-            no_git = self._run_guard(env=env)
+            no_git = self._run_guard(env=_isolated_git_env({"PATH": empty_path}))
             self.assertEqual(no_git.returncode, 2)
             self.assertEqual(no_git.stdout.strip(), "guard-error .")
             self.assertEqual(no_git.stderr, "")
@@ -673,8 +699,7 @@ class NuGetLockfileBijectionGuardTests(unittest.TestCase):
             )
             os.chmod(fake_git, 0o755)
 
-            env = {k: v for k, v in os.environ.items() if k != "PATH"}
-            env["PATH"] = str(shim_root)
+            env = _isolated_git_env({"PATH": str(shim_root)})
 
             for payload, expected_stdout in cases:
                 payload_path.write_bytes(payload)

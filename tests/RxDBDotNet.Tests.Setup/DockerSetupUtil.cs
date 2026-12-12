@@ -11,15 +11,7 @@ public sealed class DockerSetupUtil : IAsyncLifetime
 
     internal static IDockerClient CreateDockerClient()
     {
-        var builder = new DockerClientBuilder();
-        var dockerHost = Environment.GetEnvironmentVariable("DOCKER_HOST");
-
-        if (!string.IsNullOrWhiteSpace(dockerHost))
-        {
-            builder.WithEndpoint(new Uri(dockerHost.Trim(), UriKind.Absolute));
-        }
-
-        return builder.Build();
+        return new DockerClientBuilder().Build();
     }
 
     public Task InitializeAsync()

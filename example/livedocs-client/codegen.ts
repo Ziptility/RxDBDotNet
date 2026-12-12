@@ -91,7 +91,7 @@ const config: CodegenConfig = {
       hooks: {
         afterOneFileWrite: [
           'prettier --write', // Run Prettier to ensure consistent formatting
-          'eslint --fix', // Run ESLint to fix any linting issues
+          'cross-env ESLINT_USE_FLAT_CONFIG=false eslint --fix', // Run ESLint to fix any linting issues
         ],
       },
     },

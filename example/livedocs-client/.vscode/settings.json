@@ -31,6 +31,7 @@
   "javascript.updateImportsOnFileMove.enabled": "always",
   "javascript.suggest.autoImports": true,
   "javascript.preferences.quoteStyle": "single",
+  "eslint.useFlatConfig": false,
   "eslint.options": {
     "extensions": [".js", ".jsx", ".ts", ".tsx"]
   },

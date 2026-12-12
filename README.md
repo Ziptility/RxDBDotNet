@@ -331,11 +331,10 @@ To run the example application, you'll need the following installed:
 
 ### Running the Full Stack
 
-1. Start SQL Server and Redis from the `example` directory:
+1. Start SQL Server and Redis from the repository root:
 
     ```bash
-    cd example
-    docker compose up -d
+    docker compose -f example/docker-compose.yml up -d
     ```
 
 2. Run the GraphQL API:

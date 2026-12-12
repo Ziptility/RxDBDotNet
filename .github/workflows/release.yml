@@ -18,33 +18,33 @@ env:
   ContinuousIntegrationBuild: "true"
 
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-    with:
-      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
-
-  release:
-    needs: ci
+  resolve-tag:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
     steps:
       - name: Resolve and validate release tag
         id: tag
         env:
           EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_VALUE: ${{ github.ref }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           python3 -I - <<'PY'
           import os, re
 
           event_name = os.environ["EVENT_NAME"]
-          raw_tag = os.environ["INPUT_TAG"] if event_name == "workflow_dispatch" else os.environ["REF_NAME"]
+          if event_name == "workflow_dispatch":
+              raw_tag = os.environ["INPUT_TAG"]
+          else:
+              ref = os.environ["GITHUB_REF_VALUE"]
+              if not ref.startswith("refs/tags/"):
+                  raise SystemExit(f"Expected tag ref, got: {ref!r}")
+              raw_tag = ref.removeprefix("refs/tags/")
           tag = raw_tag.strip()
 
           if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", tag):
@@ -59,17 +59,33 @@ jobs:
               out.write(f"prerelease={is_prerelease}\n")
           PY
 
+  ci:
+    needs: resolve-tag
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: refs/tags/${{ needs.resolve-tag.outputs.tag }}
+
+  release:
+    needs: [resolve-tag, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
       - name: Checkout release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          ref: refs/tags/${{ needs.resolve-tag.outputs.tag }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Verify tag matches csproj Version and CHANGELOG.md
         env:
-          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
-          RELEASE_VERSION: ${{ steps.tag.outputs.version }}
+          RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.resolve-tag.outputs.version }}
         run: |
           python3 -I - <<'PY'
           import os, pathlib, re, subprocess, xml.etree.ElementTree as ET
@@ -97,7 +113,7 @@ jobs:
           if changelog_path.is_file():
               text = changelog_path.read_text(encoding="utf-8")
               pattern = re.compile(
-                  rf"^##\s+\[?v?{re.escape(version)}\]?(?:\s|$|[-—])",
+                  rf"^##[ \t]+(?:\[v?{re.escape(version)}\](?:[ \t(—–-]|$)|v?{re.escape(version)}(?:[ \t—–]|$))",
                   re.MULTILINE,
               )
               if not pattern.search(text):
@@ -118,7 +134,7 @@ jobs:
 
       - name: Pack deterministic NuGet package and symbols
         env:
-          RELEASE_VERSION: ${{ steps.tag.outputs.version }}
+          RELEASE_VERSION: ${{ needs.resolve-tag.outputs.version }}
         run: |
           set -euo pipefail
           dotnet restore src/RxDBDotNet/RxDBDotNet.csproj --locked-mode
@@ -158,7 +174,7 @@ jobs:
         env:
           OIDC_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
           SECRET_API_KEY: ${{ secrets.NUGET_API_KEY }}
-          RELEASE_VERSION: ${{ steps.tag.outputs.version }}
+          RELEASE_VERSION: ${{ needs.resolve-tag.outputs.version }}
         run: |
           set -euo pipefail
           API_KEY="${OIDC_API_KEY:-${SECRET_API_KEY:-}}"
@@ -174,9 +190,9 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
-          RELEASE_VERSION: ${{ steps.tag.outputs.version }}
-          IS_PRERELEASE: ${{ steps.tag.outputs.prerelease }}
+          RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.resolve-tag.outputs.version }}
+          IS_PRERELEASE: ${{ needs.resolve-tag.outputs.prerelease }}
         run: |
           set -euo pipefail
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then

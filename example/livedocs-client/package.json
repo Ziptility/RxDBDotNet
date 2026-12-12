@@ -63,7 +63,7 @@
   },
   "lint-staged": {
     "*.{js,jsx,ts,tsx}": [
-      "eslint --fix",
+      "cross-env ESLINT_USE_FLAT_CONFIG=false eslint --fix",
       "prettier --write",
       "tsc-files --noEmit"
     ],

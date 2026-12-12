@@ -101,11 +101,10 @@ Note: The frontend application requires a running backend API to function proper
 
 To run and debug the application in development mode:
 
-1. Start SQL Server and Redis with Docker Compose:
+1. From the repository root, start SQL Server and Redis with Docker Compose:
 
     ```bash
-    cd example
-    docker compose up -d
+    docker compose -f example/docker-compose.yml up -d
     ```
 
 2. Start the backend API:
@@ -140,13 +139,13 @@ To run and debug the application in development mode:
 
 To run the full stack with a production build of the frontend:
 
-1. Start SQL Server and Redis from `example/`:
+1. Start SQL Server and Redis from the repository root:
 
    ```bash
-   docker compose up -d
+   docker compose -f example/docker-compose.yml up -d
    ```
 
-2. Start the GraphQL API from the repository root:
+2. Start the GraphQL API:
 
    ```bash
    dotnet run --project example/LiveDocs.GraphQLApi --configuration Release
@@ -451,7 +450,7 @@ const initializeDatabase = async (): Promise<LiveDocsDatabase> => {
   try {
     const db = await createRxDatabase<LiveDocsCollections>({
       name: 'livedocsdb',
-      storage: getRxStorageDexie(),
+      storage: wrappedValidateAjvStorage({ storage: getRxStorageDexie() }),
       multiInstance: false,
       ignoreDuplicate: false,
       eventReduce: true,

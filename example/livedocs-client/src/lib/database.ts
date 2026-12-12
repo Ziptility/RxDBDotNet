@@ -4,6 +4,7 @@ import { createRxDatabase, addRxPlugin } from 'rxdb';
 import { RxDBDevModePlugin, disableWarnings } from 'rxdb/plugins/dev-mode';
 import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
 import { RxDBUpdatePlugin } from 'rxdb/plugins/update';
+import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
 import { API_CONFIG } from '@/config';
 import type {
   Document,
@@ -103,7 +104,7 @@ const initializeDatabase = async (): Promise<LiveDocsDatabase> => {
   try {
     const db = await createRxDatabase<LiveDocsCollections>({
       name: 'livedocsdb',
-      storage: getRxStorageDexie(),
+      storage: wrappedValidateAjvStorage({ storage: getRxStorageDexie() }),
       multiInstance: false,
       ignoreDuplicate: false,
       eventReduce: true,

@@ -31,16 +31,6 @@ public static class SqlServerReplicationModelBuilderExtensions
         ArgumentNullException.ThrowIfNull(modelBuilder);
 
         modelBuilder
-            .HasDbFunction(SqlServerReplicationFunctions.MinActiveRowVersionMethod)
-            .HasTranslation(_ => new SqlFunctionExpression(
-                functionName: "MIN_ACTIVE_ROWVERSION",
-                arguments: Array.Empty<SqlExpression>(),
-                nullable: false,
-                argumentsPropagateNullability: Array.Empty<bool>(),
-                type: typeof(byte[]),
-                typeMapping: null));
-
-        modelBuilder
             .HasDbFunction(SqlServerReplicationFunctions.SysDateTimeOffsetMethod)
             .HasTranslation(_ => new SqlFunctionExpression(
                 functionName: "SYSDATETIMEOFFSET",
@@ -70,15 +60,6 @@ public static class SqlServerReplicationModelBuilderExtensions
                     typeof(bool),
                     typeMapping: null);
             });
-
-        modelBuilder
-            .HasDbFunction(SqlServerReplicationFunctions.IsRowVersionLessThanMethod)
-            .HasTranslation(args => new SqlBinaryExpression(
-                ExpressionType.LessThan,
-                args[0],
-                args[1],
-                typeof(bool),
-                typeMapping: null));
 
         return modelBuilder;
     }
@@ -112,24 +93,6 @@ public static class SqlServerReplicationModelBuilderExtensions
         }
 
         return modelBuilder;
-    }
-
-    /// <summary>
-    /// Configures a single <see cref="ISqlServerReplicatedEntity"/> type with a SQL Server <c>rowversion</c>
-    /// concurrency token, 7-digit <c>datetimeoffset(7)</c> precision on <see cref="ISqlServerReplicatedEntity.UpdatedAt"/>,
-    /// and a unique index on <see cref="ISqlServerReplicatedEntity.ReplicatedDocumentId"/> if no unique key or index exists.
-    /// </summary>
-    /// <typeparam name="TEntity">The SQL Server replicated entity type.</typeparam>
-    /// <param name="entityBuilder">The EF Core entity type builder.</param>
-    /// <returns>The same <see cref="EntityTypeBuilder{TEntity}"/> instance for chaining.</returns>
-    public static EntityTypeBuilder<TEntity> ConfigureSqlServerReplicatedEntity<TEntity>(
-        this EntityTypeBuilder<TEntity> entityBuilder)
-        where TEntity : class, ISqlServerReplicatedEntity
-    {
-        ArgumentNullException.ThrowIfNull(entityBuilder);
-
-        ConfigureReplicatedEntity(entityBuilder, entityBuilder.Metadata);
-        return entityBuilder;
     }
 
     /// <summary>

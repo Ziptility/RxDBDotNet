@@ -8,7 +8,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using RxDBDotNet.Documents;
 using RxDBDotNet.Services;
@@ -40,7 +39,7 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
     private readonly List<TEntity> _touchedEntities = [];
     private readonly HashSet<Guid> _touchedEntityIds = [];
     private readonly HashSet<Guid> _addedDocumentIds = [];
-    private readonly List<TDocument> _pendingEvents = [];
+    private readonly Dictionary<Guid, StampedEntityMetadata> _stampedMetadata = [];
     private bool _inPushScope;
 
     /// <summary>
@@ -133,8 +132,9 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
                 [document.Id]);
         }
 
-        ApplyCapturedRowVersion(existingEntity, document.Id);
         existingEntity = Update(document, existingEntity);
+        existingEntity.UpdatedAt = document.UpdatedAt;
+        ApplyCapturedRowVersion(existingEntity, document.Id);
         TrackTouchedEntity(existingEntity);
 
         return document;
@@ -155,9 +155,9 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
                 [document.Id]);
         }
 
-        ApplyCapturedRowVersion(existingEntity, document.Id);
         existingEntity.IsDeleted = true;
         existingEntity.UpdatedAt = document.UpdatedAt;
+        ApplyCapturedRowVersion(existingEntity, document.Id);
         TrackTouchedEntity(existingEntity);
 
         return document;
@@ -183,18 +183,39 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
 
         if (DbContext.Database.CurrentTransaction is not null)
         {
-            await SaveAndStampInActiveTransactionAsync(cancellationToken).ConfigureAwait(false);
-            var ambientEvents = _pendingEvents.ToList();
-            ResetPushState();
-            await PublishEventsAsync(ambientEvents, cancellationToken).ConfigureAwait(false);
-            return;
+            throw new InvalidOperationException(
+                "SqlServerDocumentService.SaveChangesAsync cannot execute inside an ambient database transaction. "
+                + "Commit or roll back the active transaction before saving replicated documents.");
         }
 
         var executionStrategy = DbContext.Database.CreateExecutionStrategy();
-        var eventsToPublish = await executionStrategy.ExecuteAsync(
-                ct => SaveStandaloneInTransactionAsync(ct),
-                cancellationToken)
-            .ConfigureAwait(false);
+        try
+        {
+            await executionStrategy.ExecuteAsync(
+                    ct => SaveStandaloneInTransactionAsync(ct),
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (DocumentConcurrencyException)
+        {
+            throw;
+        }
+        catch
+        {
+            DbContext.ChangeTracker.Clear();
+            ResetPushState();
+            throw;
+        }
+
+        List<TDocument> eventsToPublish;
+        try
+        {
+            eventsToPublish = CompleteCommittedChanges();
+        }
+        finally
+        {
+            ResetPushState();
+        }
 
         await PublishEventsAsync(eventsToPublish, cancellationToken).ConfigureAwait(false);
     }
@@ -206,10 +227,11 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
     {
         ArgumentNullException.ThrowIfNull(pushAction);
 
-        if (DbContext.Database.CurrentTransaction is not null)
+        if (_inPushScope || DbContext.Database.CurrentTransaction is not null)
         {
-            return await ExecutePushInAmbientTransactionAsync(pushAction, cancellationToken)
-                .ConfigureAwait(false);
+            throw new InvalidOperationException(
+                "SqlServerDocumentService.ExecutePushAsync cannot execute inside an ambient database transaction. "
+                + "Commit or roll back the active transaction before executing a replicated push.");
         }
 
         var executionStrategy = DbContext.Database.CreateExecutionStrategy();
@@ -326,84 +348,59 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
             .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             .ConfigureAwait(false);
 
-        await using (transaction.ConfigureAwait(false))
-        {
-            try
-            {
-                _inPushScope = true;
-                var conflicts = await pushAction(cancellationToken).ConfigureAwait(false);
-
-                if (conflicts.Count == 0 && _touchedEntities.Count > 0)
-                {
-                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-                    return (conflicts, _pendingEvents.ToList());
-                }
-
-                await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
-                return (conflicts, []);
-            }
-            catch (DbUpdateConcurrencyException ex)
-            {
-                var conflictingIds = ExtractConflictingDocumentIds(ex);
-                await SafeRollbackAndResetAsync(transaction).ConfigureAwait(false);
-                throw new DocumentConcurrencyException(
-                    "A concurrent modification was detected while saving replicated documents.",
-                    conflictingIds,
-                    ex);
-            }
-            catch (DbUpdateException ex) when (IsSqlServerDuplicateKeyException(ex))
-            {
-                await HandleDuplicateKeyConflictAsync(ex, transaction, cancellationToken).ConfigureAwait(false);
-                throw;
-            }
-            catch
-            {
-                await SafeRollbackAndResetAsync(transaction).ConfigureAwait(false);
-                throw;
-            }
-            finally
-            {
-                _inPushScope = false;
-                ResetPushState();
-            }
-        }
-    }
-
-    private async Task<List<TDocument>> ExecutePushInAmbientTransactionAsync(
-        Func<CancellationToken, Task<List<TDocument>>> pushAction,
-        CancellationToken cancellationToken)
-    {
-        ResetPushState();
         List<TDocument> conflicts;
-        List<TDocument> eventsToPublish;
+        var committed = false;
 
         try
         {
-            _inPushScope = true;
-            conflicts = await pushAction(cancellationToken).ConfigureAwait(false);
-            eventsToPublish = conflicts.Count == 0 ? _pendingEvents.ToList() : [];
-        }
-        catch (DbUpdateConcurrencyException ex)
-        {
-            var conflictingIds = ExtractConflictingDocumentIds(ex);
-            DbContext.ChangeTracker.Clear();
-            throw new DocumentConcurrencyException(
-                "A concurrent modification was detected while saving replicated documents.",
-                conflictingIds,
-                ex);
+            await using (transaction.ConfigureAwait(false))
+            {
+                try
+                {
+                    _inPushScope = true;
+                    conflicts = await pushAction(cancellationToken).ConfigureAwait(false);
+
+                    if (conflicts.Count == 0 && _touchedEntities.Count > 0)
+                    {
+                        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                        committed = true;
+                    }
+                    else
+                    {
+                        await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                catch (DbUpdateConcurrencyException ex)
+                {
+                    throw await HandleConcurrencyExceptionAsync(ex, transaction).ConfigureAwait(false);
+                }
+                catch (DbUpdateException ex) when (IsSqlServerDuplicateKeyException(ex))
+                {
+                    await HandleDuplicateKeyConflictAsync(ex, transaction, cancellationToken).ConfigureAwait(false);
+                    throw;
+                }
+                catch
+                {
+                    await SafeRollbackAndResetAsync(transaction).ConfigureAwait(false);
+                    throw;
+                }
+            }
+
+            return committed
+                ? (conflicts, CompleteCommittedChanges())
+                : (conflicts, []);
         }
         finally
         {
             _inPushScope = false;
             ResetPushState();
         }
-
-        await PublishEventsAsync(eventsToPublish, cancellationToken).ConfigureAwait(false);
-        return conflicts;
     }
 
-    private async Task<List<TDocument>> SaveStandaloneInTransactionAsync(CancellationToken cancellationToken)
+    private async Task SaveStandaloneInTransactionAsync(CancellationToken cancellationToken)
     {
+        _stampedMetadata.Clear();
+
         var transaction = await DbContext.Database
             .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             .ConfigureAwait(false);
@@ -414,16 +411,10 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
             {
                 await SaveAndStampInActiveTransactionAsync(cancellationToken).ConfigureAwait(false);
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-                return _pendingEvents.ToList();
             }
             catch (DbUpdateConcurrencyException ex)
             {
-                var conflictingIds = ExtractConflictingDocumentIds(ex);
-                await SafeRollbackAndResetAsync(transaction).ConfigureAwait(false);
-                throw new DocumentConcurrencyException(
-                    "A concurrent modification was detected while saving replicated documents.",
-                    conflictingIds,
-                    ex);
+                throw await HandleConcurrencyExceptionAsync(ex, transaction).ConfigureAwait(false);
             }
             catch (DbUpdateException ex) when (IsSqlServerDuplicateKeyException(ex))
             {
@@ -432,19 +423,33 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
             }
             catch
             {
-                await SafeRollbackAndResetAsync(transaction).ConfigureAwait(false);
+                await SafeRollbackAsync(transaction).ConfigureAwait(false);
                 throw;
-            }
-            finally
-            {
-                ResetPushState();
             }
         }
     }
 
+    private async Task<DocumentConcurrencyException> HandleConcurrencyExceptionAsync(
+        DbUpdateConcurrencyException exception,
+        IDbContextTransaction transaction)
+    {
+        var conflictingIds = ExtractConflictingDocumentIds(exception);
+        await SafeRollbackAndResetAsync(transaction).ConfigureAwait(false);
+        return new DocumentConcurrencyException(
+            "A concurrent modification was detected while saving replicated documents.",
+            conflictingIds,
+            exception);
+    }
+
+    private List<TDocument> CompleteCommittedChanges()
+    {
+        DbContext.ChangeTracker.AcceptAllChanges();
+        return ApplyStampedMetadataAndCollectEvents();
+    }
+
     private async Task SaveAndStampInActiveTransactionAsync(CancellationToken cancellationToken)
     {
-        await DbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await DbContext.SaveChangesAsync(acceptAllChangesOnSuccess: false, cancellationToken).ConfigureAwait(false);
 
         if (_touchedEntities.Count == 0)
         {
@@ -452,46 +457,22 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         }
 
         await StampDatabaseTimestampsAsync(cancellationToken).ConfigureAwait(false);
-
-        foreach (var entity in _touchedEntities)
-        {
-            _pendingEvents.Add(MapToDocument(entity));
-        }
     }
 
     private async Task StampDatabaseTimestampsAsync(CancellationToken cancellationToken)
     {
+        _stampedMetadata.Clear();
+
         if (_touchedEntities.Count == 1)
         {
-            var entity = _touchedEntities[0];
-            var singleId = entity.ReplicatedDocumentId;
-
-            await DbContext.Set<TEntity>()
-                .Where(e => EF.Property<Guid>(e, nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId)) == singleId)
-                .ExecuteUpdateAsync(
-                    setters => setters.SetProperty(
-                        e => EF.Property<DateTimeOffset>(e, nameof(ISqlServerReplicatedEntity.UpdatedAt)),
-                        _ => SqlServerReplicationFunctions.SysDateTimeOffset()),
-                    cancellationToken)
+            await StampSingleEntityTimestampAsync(_touchedEntities[0].ReplicatedDocumentId, cancellationToken)
                 .ConfigureAwait(false);
-
-            var stamped = await DbContext.Set<TEntity>()
-                .AsNoTracking()
-                .Where(e => EF.Property<Guid>(e, nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId)) == singleId)
-                .Select(e => new StampedEntityMetadata(
-                    EF.Property<Guid>(e, nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId)),
-                    EF.Property<DateTimeOffset>(e, nameof(ISqlServerReplicatedEntity.UpdatedAt)),
-                    EF.Property<byte[]>(e, nameof(ISqlServerReplicatedEntity.RowVersion))))
-                .SingleAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            ApplyStampedMetadata(entity, stamped);
             return;
         }
 
         var touchedIds = _touchedEntities.ConvertAll(e => e.ReplicatedDocumentId);
 
-        await DbContext.Set<TEntity>()
+        await GetBaseEntityQuery()
             .Where(e => touchedIds.Contains(EF.Property<Guid>(e, nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId))))
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(
@@ -500,7 +481,7 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
                 cancellationToken)
             .ConfigureAwait(false);
 
-        var stampedById = await DbContext.Set<TEntity>()
+        var stampedById = await GetBaseEntityQuery()
             .AsNoTracking()
             .Where(e => touchedIds.Contains(EF.Property<Guid>(e, nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId))))
             .Select(e => new StampedEntityMetadata(
@@ -512,11 +493,53 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
 
         foreach (var entity in _touchedEntities)
         {
-            if (stampedById.TryGetValue(entity.ReplicatedDocumentId, out var stamped))
+            if (!stampedById.TryGetValue(entity.ReplicatedDocumentId, out var stamped))
+            {
+                throw new InvalidOperationException(
+                    $"Touched replicated entity '{entity.ReplicatedDocumentId}' was not visible through GetBaseEntityQuery() after saving.");
+            }
+
+            _stampedMetadata[entity.ReplicatedDocumentId] = stamped;
+        }
+    }
+
+    private async Task StampSingleEntityTimestampAsync(Guid singleId, CancellationToken cancellationToken)
+    {
+        await GetBaseEntityQuery()
+            .Where(e => EF.Property<Guid>(e, nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId)) == singleId)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(
+                    e => EF.Property<DateTimeOffset>(e, nameof(ISqlServerReplicatedEntity.UpdatedAt)),
+                    _ => SqlServerReplicationFunctions.SysDateTimeOffset()),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        _stampedMetadata[singleId] = await GetBaseEntityQuery()
+            .AsNoTracking()
+            .Where(e => EF.Property<Guid>(e, nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId)) == singleId)
+            .Select(e => new StampedEntityMetadata(
+                EF.Property<Guid>(e, nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId)),
+                EF.Property<DateTimeOffset>(e, nameof(ISqlServerReplicatedEntity.UpdatedAt)),
+                EF.Property<byte[]>(e, nameof(ISqlServerReplicatedEntity.RowVersion))))
+            .SingleAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private List<TDocument> ApplyStampedMetadataAndCollectEvents()
+    {
+        var events = new List<TDocument>(_touchedEntities.Count);
+
+        foreach (var entity in _touchedEntities)
+        {
+            if (_stampedMetadata.TryGetValue(entity.ReplicatedDocumentId, out var stamped))
             {
                 ApplyStampedMetadata(entity, stamped);
             }
+
+            events.Add(MapToDocument(entity));
         }
+
+        return events;
     }
 
     private void ApplyStampedMetadata(TEntity entity, StampedEntityMetadata stamped)
@@ -543,20 +566,18 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
 
     private void ApplyCapturedRowVersion(TEntity existingEntity, Guid documentId)
     {
-        if (!_capturedRowVersions.TryGetValue(documentId, out var capturedRowVersion))
+        var entry = DbContext.Entry(existingEntity);
+        if (entry.State == EntityState.Added)
         {
             return;
         }
 
-        var entry = DbContext.Entry(existingEntity);
-        entry.Property(nameof(ISqlServerReplicatedEntity.RowVersion)).OriginalValue = capturedRowVersion;
-
-        if (!existingEntity.RowVersion.AsSpan().SequenceEqual(capturedRowVersion))
+        if (_capturedRowVersions.TryGetValue(documentId, out var capturedRowVersion))
         {
-            // Ensure EF Core issues the concurrency-checked UPDATE even if all mapped properties
-            // happen to match the winning writer's values.
-            entry.Property(nameof(ISqlServerReplicatedEntity.UpdatedAt)).IsModified = true;
+            entry.Property(nameof(ISqlServerReplicatedEntity.RowVersion)).OriginalValue = capturedRowVersion;
         }
+
+        entry.Property(nameof(ISqlServerReplicatedEntity.UpdatedAt)).IsModified = true;
     }
 
     private void TrackTouchedEntity(TEntity entity)
@@ -573,24 +594,15 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         CancellationToken cancellationToken)
     {
         var addedIds = _addedDocumentIds.ToList();
-        var isReplicatedIdKeyConflict = IsReplicatedDocumentIdKeyConflict(exception);
 
         await SafeRollbackAndResetAsync(transaction).ConfigureAwait(false);
-
-        if (isReplicatedIdKeyConflict)
-        {
-            throw new DocumentConcurrencyException(
-                "A concurrent document creation conflict was detected.",
-                addedIds,
-                exception);
-        }
 
         if (addedIds.Count == 0)
         {
             return;
         }
 
-        var existingIds = await DbContext.Set<TEntity>()
+        var existingIds = await GetBaseEntityQuery()
             .AsNoTracking()
             .Where(e => addedIds.Contains(EF.Property<Guid>(e, nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId))))
             .Select(e => EF.Property<Guid>(e, nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId)))
@@ -627,53 +639,6 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         }
 
         return [.. ids];
-    }
-
-    private bool IsReplicatedDocumentIdKeyConflict(DbUpdateException exception)
-    {
-        var sqlException = FindSqlException(exception);
-        if (sqlException is null)
-        {
-            return false;
-        }
-
-        var entityType = DbContext.Model.FindEntityType(typeof(TEntity));
-        var tableName = entityType?.GetTableName();
-        if (entityType is null || string.IsNullOrEmpty(tableName))
-        {
-            return false;
-        }
-
-        var storeObject = StoreObjectIdentifier.Table(tableName, entityType.GetSchema());
-        const string docIdProperty = nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId);
-
-        foreach (var key in entityType.GetKeys())
-        {
-            if (key.Properties.Any(p => string.Equals(p.Name, docIdProperty, StringComparison.Ordinal)))
-            {
-                var keyName = key.GetName(storeObject);
-                if (!string.IsNullOrEmpty(keyName)
-                    && sqlException.Message.Contains(keyName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-
-        foreach (var index in entityType.GetIndexes())
-        {
-            if (index.IsUnique && index.Properties.Any(p => string.Equals(p.Name, docIdProperty, StringComparison.Ordinal)))
-            {
-                var indexName = index.GetDatabaseName(storeObject);
-                if (!string.IsNullOrEmpty(indexName)
-                    && sqlException.Message.Contains(indexName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
     }
 
     private static bool IsSqlServerDuplicateKeyException(DbUpdateException exception)
@@ -715,7 +680,7 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         return null;
     }
 
-    private async Task SafeRollbackAndResetAsync(IDbContextTransaction transaction)
+    private async Task SafeRollbackAsync(IDbContextTransaction transaction)
     {
         try
         {
@@ -726,6 +691,12 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
             // SQL Server may already have aborted/rolled back the transaction on error.
         }
 
+        _stampedMetadata.Clear();
+    }
+
+    private async Task SafeRollbackAndResetAsync(IDbContextTransaction transaction)
+    {
+        await SafeRollbackAsync(transaction).ConfigureAwait(false);
         DbContext.ChangeTracker.Clear();
         ResetPushState();
     }
@@ -736,7 +707,7 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         _touchedEntities.Clear();
         _touchedEntityIds.Clear();
         _addedDocumentIds.Clear();
-        _pendingEvents.Clear();
+        _stampedMetadata.Clear();
     }
 
     private async Task PublishEventsAsync(List<TDocument> eventsToPublish, CancellationToken cancellationToken)

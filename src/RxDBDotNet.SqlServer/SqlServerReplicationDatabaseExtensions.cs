@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace RxDBDotNet.SqlServer;
 
@@ -50,6 +51,7 @@ public static class SqlServerReplicationDatabaseExtensions
             await using (command.ConfigureAwait(false))
             {
                 command.CommandText = CheckRcsiSql;
+                command.Transaction = database.CurrentTransaction?.GetDbTransaction();
 
                 var result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
                 if (result is null || result is DBNull)
@@ -90,15 +92,15 @@ public static class SqlServerReplicationDatabaseExtensions
     {
         ArgumentNullException.ThrowIfNull(database);
 
-        if (await database.IsReadCommittedSnapshotEnabledAsync(cancellationToken).ConfigureAwait(false))
-        {
-            return;
-        }
-
         if (database.CurrentTransaction is not null)
         {
             throw new InvalidOperationException(
                 "EnableReadCommittedSnapshotAsync cannot execute inside an active database transaction.");
+        }
+
+        if (await database.IsReadCommittedSnapshotEnabledAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return;
         }
 
         var connection = database.GetDbConnection();

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Data;
+using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq;
@@ -13,10 +14,12 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using LiveDocs.GraphQLApi.Data;
 using LiveDocs.GraphQLApi.Infrastructure;
+using LiveDocs.GraphQLApi.Models.Entities;
 using LiveDocs.GraphQLApi.Models.Replication;
 using LiveDocs.GraphQLApi.Services;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Moq;
@@ -559,6 +562,567 @@ public sealed class SqlServerConcurrencyAndVisibilityTests : IAsyncLifetime
             .Should().BeFalse("failed non-ID unique index insert must be rolled back");
     }
 
+    [Fact]
+    public async Task DocumentConcurrencyException_WhenExplicitConflictingIdIsUnreadable_ShouldFailClosedInsteadOfReturningUnrelatedBatchRow()
+    {
+        var throwOnceFlag = new ThrowOnceState();
+        _testContext = new TestScenarioBuilder()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton(throwOnceFlag);
+                services.AddScoped<WorkspaceService>();
+                services.RemoveAll<IDocumentService<ReplicatedWorkspace>>();
+                services.AddScoped<IDocumentService<ReplicatedWorkspace>>(sp =>
+                    new AbaConcurrencyWorkspaceService(
+                        sp.GetRequiredService<WorkspaceService>(),
+                        sp.GetRequiredService<ThrowOnceState>()));
+            })
+            .Build();
+
+        var (existingY, _) = await _testContext.HttpClient.CreateWorkspaceAsync(_testContext.CancellationToken);
+        var workspaceYId = existingY.Id!.Value;
+        var topicsY = existingY.Topics?.Value ?? [workspaceYId.ToString("D")];
+        var missingXId = Provider.Sql.Create();
+
+        throwOnceFlag.Arm(missingXId);
+
+        var result = await PostPushWorkspaceAsync(
+        [
+            new
+            {
+                assumedMasterState = (object?)null,
+                newDocumentState = new
+                {
+                    id = missingXId,
+                    name = $"miss-{Guid.NewGuid():N}"[..24],
+                    updatedAt = DateTimeOffset.UtcNow.ToString("O"),
+                    isDeleted = false,
+                    topics = new[] { missingXId.ToString("D") },
+                },
+            },
+            new
+            {
+                assumedMasterState = new
+                {
+                    id = workspaceYId,
+                    name = existingY.Name!.Value,
+                    updatedAt = existingY.UpdatedAt!.Value.ToUniversalTime().ToString("O"),
+                    isDeleted = existingY.IsDeleted!.Value,
+                    topics = topicsY,
+                },
+                newDocumentState = new
+                {
+                    id = workspaceYId,
+                    name = $"updY-{Guid.NewGuid():N}"[..24],
+                    updatedAt = DateTimeOffset.UtcNow.ToString("O"),
+                    isDeleted = false,
+                    topics = topicsY,
+                },
+            },
+        ],
+        allowNonSuccessStatus: true);
+
+        result.TopLevelErrorCount.Should().BeGreaterThan(0, result.RawBody);
+        result.Conflicts.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task DocumentConcurrencyException_WhenConflictingIdsEmpty_ShouldFallbackToBatchDocuments()
+    {
+        var throwOnceFlag = new ThrowOnceState();
+        _testContext = new TestScenarioBuilder()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton(throwOnceFlag);
+                services.AddScoped<WorkspaceService>();
+                services.RemoveAll<IDocumentService<ReplicatedWorkspace>>();
+                services.AddScoped<IDocumentService<ReplicatedWorkspace>>(sp =>
+                    new EmptyIdsConcurrencyWorkspaceService(
+                        sp.GetRequiredService<WorkspaceService>(),
+                        sp.GetRequiredService<ThrowOnceState>()));
+            })
+            .Build();
+
+        var (workspace, _) = await _testContext.HttpClient.CreateWorkspaceAsync(_testContext.CancellationToken);
+        var workspaceId = workspace.Id!.Value;
+        var topics = workspace.Topics?.Value ?? [workspaceId.ToString("D")];
+        throwOnceFlag.Arm(workspaceId);
+
+        var result = await PostPushWorkspaceAsync(
+        [
+            new
+            {
+                assumedMasterState = new
+                {
+                    id = workspaceId,
+                    name = workspace.Name!.Value,
+                    updatedAt = workspace.UpdatedAt!.Value.ToUniversalTime().ToString("O"),
+                    isDeleted = workspace.IsDeleted!.Value,
+                    topics,
+                },
+                newDocumentState = new
+                {
+                    id = workspaceId,
+                    name = $"emp-{Guid.NewGuid():N}"[..24],
+                    updatedAt = DateTimeOffset.UtcNow.ToString("O"),
+                    isDeleted = false,
+                    topics,
+                },
+            },
+        ]);
+
+        result.TopLevelErrorCount.Should().Be(0, result.RawBody);
+        result.PayloadErrorCount.Should().Be(0, result.RawBody);
+        var conflict = result.Conflicts.Should().ContainSingle().Subject;
+        conflict.Id.Should().Be(workspaceId);
+        conflict.Name.Should().Be(workspace.Name!.Value);
+    }
+
+    [Fact]
+    public async Task AmbientTransaction_ExecutePushAndSaveChanges_ShouldFailClosedWithoutPublishingEvents()
+    {
+        _testContext = new TestScenarioBuilder().Build();
+        var ct = _testContext.CancellationToken;
+        var connectionString = Environment.GetEnvironmentVariable(ConfigKeys.DbConnectionString)
+                               ?? throw new InvalidOperationException($"The '{ConfigKeys.DbConnectionString}' env variable must be set.");
+
+        var options = new DbContextOptionsBuilder<LiveDocsDbContext>()
+            .UseSqlServer(connectionString)
+            .Options;
+
+        await using var dbContext = new LiveDocsDbContext(options);
+        var publisher = new RecordingEventPublisher();
+        var service = new WorkspaceService(dbContext, publisher);
+
+        await using var ambientTransaction = await dbContext.Database.BeginTransactionAsync(ct);
+
+        Func<Task<List<ReplicatedWorkspace>>> executePush = () => service.ExecutePushAsync(_ => Task.FromResult(new List<ReplicatedWorkspace>()), ct);
+        await executePush.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ambient database transaction*");
+
+        var docId = Provider.Sql.Create();
+        await service.CreateDocumentAsync(
+            new ReplicatedWorkspace
+            {
+                Id = docId,
+                Name = $"amb-{Guid.NewGuid():N}"[..24],
+                UpdatedAt = DateTimeOffset.UtcNow,
+                IsDeleted = false,
+                Topics = [docId.ToString("D")],
+            },
+            ct);
+
+        Func<Task> saveStandalone = () => service.SaveChangesAsync(ct);
+        await saveStandalone.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ambient database transaction*");
+
+        await ambientTransaction.RollbackAsync(ct);
+        publisher.PublishedDocuments.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task StandaloneSaveChanges_WithRetryingExecutionStrategy_ShouldPreserveWritesAndOccAcrossTransientFailure()
+    {
+        _testContext = new TestScenarioBuilder().Build();
+        var ct = _testContext.CancellationToken;
+        var connectionString = Environment.GetEnvironmentVariable(ConfigKeys.DbConnectionString)
+                               ?? throw new InvalidOperationException($"The '{ConfigKeys.DbConnectionString}' env variable must be set.");
+
+        var commandInterceptor = new TransientFailureCommandInterceptor();
+        var transactionInterceptor = new TransientFailureTransactionInterceptor();
+        var options = new DbContextOptionsBuilder<LiveDocsDbContext>()
+            .UseSqlServer(
+                connectionString,
+                sql => sql.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromMilliseconds(50), errorNumbersToAdd: null))
+            .AddInterceptors(commandInterceptor, transactionInterceptor)
+            .Options;
+
+        var publisher = new RecordingEventPublisher();
+        var docId = Provider.Sql.Create();
+        var createdName = $"rtryC-{Guid.NewGuid():N}"[..24];
+        var updatedName = $"rtryU-{Guid.NewGuid():N}"[..24];
+
+        await using (var createContext = new LiveDocsDbContext(options))
+        {
+            var service = new WorkspaceService(createContext, publisher);
+            await service.CreateDocumentAsync(
+                new ReplicatedWorkspace
+                {
+                    Id = docId,
+                    Name = createdName,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    IsDeleted = false,
+                    Topics = [docId.ToString("D")],
+                },
+                ct);
+
+            commandInterceptor.ArmTransientOnNextSysDateTimeOffset();
+            await service.SaveChangesAsync(ct);
+
+            commandInterceptor.InjectedFailures.Should().Be(1);
+            createContext.ChangeTracker.Entries().Should().OnlyContain(e => e.State == EntityState.Unchanged);
+            publisher.PublishedDocuments.Should().ContainSingle(d => d.Id == docId);
+        }
+
+        await using (var updateContext = new LiveDocsDbContext(options))
+        {
+            publisher.PublishedDocuments.Clear();
+            var service = new WorkspaceService(updateContext, publisher);
+            var fetched = await service.GetDocumentByIdAsync(docId, ct);
+            fetched.Should().NotBeNull();
+            fetched!.Name.Should().Be(createdName);
+
+            await service.UpdateDocumentAsync(
+                new ReplicatedWorkspace
+                {
+                    Id = docId,
+                    Name = updatedName,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    IsDeleted = false,
+                    Topics = [docId.ToString("D")],
+                },
+                ct);
+
+            commandInterceptor.ArmTransientOnNextSysDateTimeOffset();
+            await service.SaveChangesAsync(ct);
+
+            commandInterceptor.InjectedFailures.Should().Be(2);
+            updateContext.ChangeTracker.Entries().Should().OnlyContain(e => e.State == EntityState.Unchanged);
+            publisher.PublishedDocuments.Should().ContainSingle(d => d.Id == docId);
+        }
+
+        await using (var deleteContext = new LiveDocsDbContext(options))
+        {
+            publisher.PublishedDocuments.Clear();
+            var service = new WorkspaceService(deleteContext, publisher);
+            var fetched = await service.GetDocumentByIdAsync(docId, ct);
+            fetched.Should().NotBeNull();
+            fetched!.Name.Should().Be(updatedName);
+
+            await service.MarkAsDeletedAsync(
+                new ReplicatedWorkspace
+                {
+                    Id = docId,
+                    Name = updatedName,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    IsDeleted = true,
+                    Topics = [docId.ToString("D")],
+                },
+                ct);
+
+            transactionInterceptor.ArmTransientOnNextCommit();
+            await service.SaveChangesAsync(ct);
+
+            transactionInterceptor.InjectedFailures.Should().Be(1);
+            deleteContext.ChangeTracker.Entries().Should().OnlyContain(e => e.State == EntityState.Unchanged);
+            publisher.PublishedDocuments.Should().ContainSingle(d => d.Id == docId);
+        }
+
+        await using (var verifyContext = new LiveDocsDbContext(options))
+        {
+            var persisted = await verifyContext.Workspaces
+                .AsNoTracking()
+                .SingleAsync(w => w.ReplicatedDocumentId == docId, ct);
+            persisted.Name.Should().Be(updatedName);
+            persisted.IsDeleted.Should().BeTrue();
+        }
+
+        await using (var terminalFailureContext = new LiveDocsDbContext(options))
+        {
+            publisher.PublishedDocuments.Clear();
+            var service = new WorkspaceService(terminalFailureContext, publisher);
+            var terminalDocId = Provider.Sql.Create();
+            await service.CreateDocumentAsync(
+                new ReplicatedWorkspace
+                {
+                    Id = terminalDocId,
+                    Name = $"term-{Guid.NewGuid():N}"[..24],
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    IsDeleted = false,
+                    Topics = [terminalDocId.ToString("D")],
+                },
+                ct);
+
+            commandInterceptor.ArmTerminalOnNextSysDateTimeOffset();
+            Func<Task> save = () => service.SaveChangesAsync(ct);
+            await save.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Simulated terminal failure*");
+
+            terminalFailureContext.ChangeTracker.Entries().Should().BeEmpty();
+            publisher.PublishedDocuments.Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task NoOpUpdate_WhenUpdateDoesNotModifyFieldsOrUpdatedAt_ShouldStillEnforceRowVersionOccAndNotPublishStaleEvents()
+    {
+        _testContext = new TestScenarioBuilder().Build();
+        var ct = _testContext.CancellationToken;
+        var (initialWorkspace, _) = await _testContext.HttpClient.CreateWorkspaceAsync(ct);
+        var workspaceId = initialWorkspace.Id!.Value;
+        var initialName = initialWorkspace.Name!.Value;
+        var winnerName = $"noopW-{Guid.NewGuid():N}"[..24];
+
+        await using var scopeA = _testContext.Factory.Services.CreateAsyncScope();
+        await using var scopeB = _testContext.Factory.Services.CreateAsyncScope();
+        var dbContextA = scopeA.ServiceProvider.GetRequiredService<LiveDocsDbContext>();
+        var dbContextB = scopeB.ServiceProvider.GetRequiredService<LiveDocsDbContext>();
+        var publisherA = new RecordingEventPublisher();
+        var publisherB = new RecordingEventPublisher();
+        var serviceA = new WorkspaceService(dbContextA, publisherA);
+        var serviceB = new NoOpUpdateWorkspaceService(dbContextB, publisherB);
+
+        var observedA = await serviceA.GetDocumentByIdAsync(workspaceId, ct);
+        var observedB = await serviceB.GetDocumentByIdAsync(workspaceId, ct);
+        observedA.Should().NotBeNull();
+        observedB.Should().NotBeNull();
+
+        await serviceB.UpdateDocumentAsync(
+            new ReplicatedWorkspace
+            {
+                Id = workspaceId,
+                Name = initialName,
+                UpdatedAt = observedB!.UpdatedAt,
+                IsDeleted = false,
+                Topics = observedB.Topics,
+            },
+            ct);
+
+        await serviceA.UpdateDocumentAsync(
+            new ReplicatedWorkspace
+            {
+                Id = workspaceId,
+                Name = winnerName,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                IsDeleted = false,
+                Topics = observedA!.Topics,
+            },
+            ct);
+        await serviceA.SaveChangesAsync(ct);
+
+        Func<Task> saveB = () => serviceB.SaveChangesAsync(ct);
+        var ex = await saveB.Should().ThrowAsync<DocumentConcurrencyException>();
+        ex.Which.ConflictingDocumentIds.Should().Contain(workspaceId);
+        publisherB.PublishedDocuments.Should().BeEmpty();
+
+        await using var verifyScope = _testContext.Factory.Services.CreateAsyncScope();
+        var verifyContext = verifyScope.ServiceProvider.GetRequiredService<LiveDocsDbContext>();
+        var persisted = await verifyContext.Workspaces
+            .AsNoTracking()
+            .SingleAsync(w => w.ReplicatedDocumentId == workspaceId, ct);
+        persisted.Name.Should().Be(winnerName);
+    }
+
+    [Fact]
+    public async Task TenantScopedGetBaseEntityQuery_ShouldIsolateTimestampStampingAndDuplicateKeyHandling()
+    {
+        _testContext = new TestScenarioBuilder().Build();
+        var ct = _testContext.CancellationToken;
+        var connectionString = Environment.GetEnvironmentVariable(ConfigKeys.DbConnectionString)
+                               ?? throw new InvalidOperationException($"The '{ConfigKeys.DbConnectionString}' env variable must be set.");
+
+        var tenantA = Guid.NewGuid();
+        var tenantB = Guid.NewGuid();
+        var sharedDoc1 = Provider.Sql.Create();
+        var sharedDoc2 = Provider.Sql.Create();
+        var initialTimestamp = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        await using (var setupContext = new CompositeKeyTenantDbContext(connectionString))
+        {
+            await setupContext.Database.ExecuteSqlRawAsync(
+                """
+                IF OBJECT_ID(N'[dbo].[CompositeTenantTestItems]', N'U') IS NULL
+                CREATE TABLE [dbo].[CompositeTenantTestItems] (
+                    [TenantId] uniqueidentifier NOT NULL,
+                    [ReplicatedDocumentId] uniqueidentifier NOT NULL,
+                    [Payload] nvarchar(100) NOT NULL,
+                    [UpdatedAt] datetimeoffset(7) NOT NULL,
+                    [IsDeleted] bit NOT NULL,
+                    [RowVersion] rowversion NOT NULL,
+                    CONSTRAINT [PK_CompositeTenantTestItems] PRIMARY KEY ([TenantId], [ReplicatedDocumentId])
+                );
+                """,
+                ct);
+        }
+
+        try
+        {
+            await using (var seedContext = new CompositeKeyTenantDbContext(connectionString))
+            {
+                seedContext.Items.AddRange(
+                    new CompositeKeyTenantEntity { TenantId = tenantA, ReplicatedDocumentId = sharedDoc1, Payload = "tenantA-1", UpdatedAt = initialTimestamp, IsDeleted = false },
+                    new CompositeKeyTenantEntity { TenantId = tenantA, ReplicatedDocumentId = sharedDoc2, Payload = "tenantA-2", UpdatedAt = initialTimestamp, IsDeleted = false },
+                    new CompositeKeyTenantEntity { TenantId = tenantB, ReplicatedDocumentId = sharedDoc1, Payload = "tenantB-1", UpdatedAt = initialTimestamp, IsDeleted = false },
+                    new CompositeKeyTenantEntity { TenantId = tenantB, ReplicatedDocumentId = sharedDoc2, Payload = "tenantB-2", UpdatedAt = initialTimestamp, IsDeleted = false });
+                await seedContext.SaveChangesAsync(ct);
+            }
+
+            DateTimeOffset tenantADoc1UpdatedAt;
+            byte[] tenantADoc1RowVersion;
+            DateTimeOffset tenantADoc2UpdatedAt;
+            byte[] tenantADoc2RowVersion;
+
+            await using (var snapshotContext = new CompositeKeyTenantDbContext(connectionString))
+            {
+                var a1 = await snapshotContext.Items.AsNoTracking().SingleAsync(x => x.TenantId == tenantA && x.ReplicatedDocumentId == sharedDoc1, ct);
+                var a2 = await snapshotContext.Items.AsNoTracking().SingleAsync(x => x.TenantId == tenantA && x.ReplicatedDocumentId == sharedDoc2, ct);
+                tenantADoc1UpdatedAt = a1.UpdatedAt;
+                tenantADoc1RowVersion = a1.RowVersion.ToArray();
+                tenantADoc2UpdatedAt = a2.UpdatedAt;
+                tenantADoc2RowVersion = a2.RowVersion.ToArray();
+            }
+
+            await using (var tenantBContext = new CompositeKeyTenantDbContext(connectionString))
+            {
+                var publisher = new RecordingEventPublisher();
+                var serviceB = new CompositeKeyTenantDocumentService(tenantBContext, publisher, tenantB);
+
+                var doc1 = await serviceB.GetDocumentByIdAsync(sharedDoc1, ct);
+                doc1.Should().NotBeNull();
+                await serviceB.UpdateDocumentAsync(
+                    new BrokenReplicatedDocument { Id = sharedDoc1, UpdatedAt = DateTimeOffset.UtcNow, IsDeleted = false },
+                    ct);
+                await serviceB.SaveChangesAsync(ct);
+
+                await serviceB.GetDocumentByIdAsync(sharedDoc1, ct);
+                await serviceB.GetDocumentByIdAsync(sharedDoc2, ct);
+                await serviceB.UpdateDocumentAsync(
+                    new BrokenReplicatedDocument { Id = sharedDoc1, UpdatedAt = DateTimeOffset.UtcNow, IsDeleted = false },
+                    ct);
+                await serviceB.UpdateDocumentAsync(
+                    new BrokenReplicatedDocument { Id = sharedDoc2, UpdatedAt = DateTimeOffset.UtcNow, IsDeleted = false },
+                    ct);
+                await serviceB.SaveChangesAsync(ct);
+            }
+
+            await using (var verifyContext = new CompositeKeyTenantDbContext(connectionString))
+            {
+                var a1After = await verifyContext.Items.AsNoTracking().SingleAsync(x => x.TenantId == tenantA && x.ReplicatedDocumentId == sharedDoc1, ct);
+                var a2After = await verifyContext.Items.AsNoTracking().SingleAsync(x => x.TenantId == tenantA && x.ReplicatedDocumentId == sharedDoc2, ct);
+                var b1After = await verifyContext.Items.AsNoTracking().SingleAsync(x => x.TenantId == tenantB && x.ReplicatedDocumentId == sharedDoc1, ct);
+                var b2After = await verifyContext.Items.AsNoTracking().SingleAsync(x => x.TenantId == tenantB && x.ReplicatedDocumentId == sharedDoc2, ct);
+
+                a1After.UpdatedAt.Should().Be(tenantADoc1UpdatedAt);
+                a1After.RowVersion.Should().Equal(tenantADoc1RowVersion);
+                a2After.UpdatedAt.Should().Be(tenantADoc2UpdatedAt);
+                a2After.RowVersion.Should().Equal(tenantADoc2RowVersion);
+                b1After.UpdatedAt.Should().BeAfter(initialTimestamp);
+                b2After.UpdatedAt.Should().BeAfter(initialTimestamp);
+            }
+        }
+        finally
+        {
+            await using var cleanupContext = new CompositeKeyTenantDbContext(connectionString);
+            await cleanupContext.Items
+                .Where(x => x.TenantId == tenantA || x.TenantId == tenantB)
+                .ExecuteDeleteAsync(ct);
+        }
+
+        await _testContext.DisposeAsync();
+
+        var hiddenDocId = Provider.Sql.Create();
+        _testContext = new TestScenarioBuilder()
+            .ConfigureServices(services =>
+            {
+                services.RemoveAll<IDocumentService<ReplicatedWorkspace>>();
+                services.AddScoped<IDocumentService<ReplicatedWorkspace>>(sp =>
+                    new TenantFilteredWorkspaceService(
+                        sp.GetRequiredService<LiveDocsDbContext>(),
+                        sp.GetRequiredService<IEventPublisher>(),
+                        hiddenDocId));
+            })
+            .Build();
+
+        await using (var seedScope = _testContext.Factory.Services.CreateAsyncScope())
+        {
+            var dbContext = seedScope.ServiceProvider.GetRequiredService<LiveDocsDbContext>();
+            dbContext.Workspaces.Add(new Workspace
+            {
+                Id = Provider.Sql.Create(),
+                ReplicatedDocumentId = hiddenDocId,
+                Name = $"hidA-{Guid.NewGuid():N}"[..24],
+                UpdatedAt = DateTimeOffset.UtcNow,
+                IsDeleted = false,
+                Topics = [new Topic { Name = hiddenDocId.ToString("D") }],
+            });
+            await dbContext.SaveChangesAsync(_testContext.CancellationToken);
+        }
+
+        var (visibleWorkspace, _) = await _testContext.HttpClient.CreateWorkspaceAsync(_testContext.CancellationToken);
+        var visibleId = visibleWorkspace.Id!.Value;
+        var visibleOriginalName = visibleWorkspace.Name!.Value;
+        var visibleTopics = visibleWorkspace.Topics?.Value ?? [visibleId.ToString("D")];
+
+        var tenantPush = await PostPushWorkspaceAsync(
+        [
+            new
+            {
+                assumedMasterState = (object?)null,
+                newDocumentState = new
+                {
+                    id = hiddenDocId,
+                    name = $"hidB-{Guid.NewGuid():N}"[..24],
+                    updatedAt = DateTimeOffset.UtcNow.ToString("O"),
+                    isDeleted = false,
+                    topics = new[] { hiddenDocId.ToString("D") },
+                },
+            },
+            new
+            {
+                assumedMasterState = new
+                {
+                    id = visibleId,
+                    name = visibleOriginalName,
+                    updatedAt = visibleWorkspace.UpdatedAt!.Value.ToUniversalTime().ToString("O"),
+                    isDeleted = visibleWorkspace.IsDeleted!.Value,
+                    topics = visibleTopics,
+                },
+                newDocumentState = new
+                {
+                    id = visibleId,
+                    name = $"visB-{Guid.NewGuid():N}"[..24],
+                    updatedAt = DateTimeOffset.UtcNow.ToString("O"),
+                    isDeleted = false,
+                    topics = visibleTopics,
+                },
+            },
+        ],
+        allowNonSuccessStatus: true);
+
+        tenantPush.TopLevelErrorCount.Should().BeGreaterThan(0, tenantPush.RawBody);
+        tenantPush.RawBody.Should().Contain("An error occurred while saving the entity changes");
+        tenantPush.Conflicts.Should().BeEmpty();
+
+        await using var verifyVisibleScope = _testContext.Factory.Services.CreateAsyncScope();
+        var verifyVisibleContext = verifyVisibleScope.ServiceProvider.GetRequiredService<LiveDocsDbContext>();
+        var visibleAfter = await verifyVisibleContext.Workspaces
+            .AsNoTracking()
+            .SingleAsync(w => w.ReplicatedDocumentId == visibleId, _testContext.CancellationToken);
+        visibleAfter.Name.Should().Be(visibleOriginalName);
+    }
+
+    [Fact]
+    public async Task RcsiDatabaseHelpers_InsideActiveTransaction_ShouldEnlistReadCheckAndRejectEnable()
+    {
+        _testContext = new TestScenarioBuilder().Build();
+        var ct = _testContext.CancellationToken;
+        var connectionString = Environment.GetEnvironmentVariable(ConfigKeys.DbConnectionString)
+                               ?? throw new InvalidOperationException($"The '{ConfigKeys.DbConnectionString}' env variable must be set.");
+
+        var options = new DbContextOptionsBuilder<LiveDocsDbContext>()
+            .UseSqlServer(connectionString)
+            .Options;
+
+        await using var dbContext = new LiveDocsDbContext(options);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
+
+        var isEnabled = await dbContext.Database.IsReadCommittedSnapshotEnabledAsync(ct);
+        isEnabled.Should().BeTrue();
+
+        Func<Task> enableInTransaction = () => dbContext.Database.EnableReadCommittedSnapshotAsync(ct);
+        await enableInTransaction.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*active database transaction*");
+
+        await transaction.RollbackAsync(ct);
+    }
+
     private async Task<PushOutcome> PostPushWorkspaceAsync(
         IReadOnlyList<object?> pushRows,
         bool allowNonSuccessStatus = false)
@@ -1087,6 +1651,243 @@ public sealed class SqlServerConcurrencyAndVisibilityTests : IAsyncLifetime
             {
                 Id = Guid.NewGuid(),
                 ReplicatedDocumentId = newDocument.Id,
+                UpdatedAt = newDocument.UpdatedAt,
+                IsDeleted = newDocument.IsDeleted,
+            });
+    }
+
+    private sealed class EmptyIdsConcurrencyWorkspaceService(
+        WorkspaceService inner,
+        ThrowOnceState state) : IDocumentService<ReplicatedWorkspace>
+    {
+        public IQueryable<ReplicatedWorkspace> GetQueryableDocuments() => inner.GetQueryableDocuments();
+
+        public Task<List<ReplicatedWorkspace>> ExecuteQueryAsync(
+            IQueryable<ReplicatedWorkspace> query,
+            CancellationToken cancellationToken) =>
+            inner.ExecuteQueryAsync(query, cancellationToken);
+
+        public Task<ReplicatedWorkspace?> GetDocumentByIdAsync(Guid id, CancellationToken cancellationToken) =>
+            inner.GetDocumentByIdAsync(id, cancellationToken);
+
+        public Task<ReplicatedWorkspace> CreateDocumentAsync(ReplicatedWorkspace document, CancellationToken cancellationToken) =>
+            inner.CreateDocumentAsync(document, cancellationToken);
+
+        public Task<ReplicatedWorkspace> UpdateDocumentAsync(ReplicatedWorkspace document, CancellationToken cancellationToken) =>
+            inner.UpdateDocumentAsync(document, cancellationToken);
+
+        public Task<ReplicatedWorkspace> MarkAsDeletedAsync(ReplicatedWorkspace document, CancellationToken cancellationToken) =>
+            inner.MarkAsDeletedAsync(document, cancellationToken);
+
+        public bool AreDocumentsEqual(ReplicatedWorkspace document1, ReplicatedWorkspace document2) =>
+            inner.AreDocumentsEqual(document1, document2);
+
+        public Task SaveChangesAsync(CancellationToken cancellationToken) =>
+            inner.SaveChangesAsync(cancellationToken);
+
+        public Task<List<ReplicatedWorkspace>> ExecutePushAsync(
+            Func<CancellationToken, Task<List<ReplicatedWorkspace>>> pushAction,
+            CancellationToken cancellationToken)
+        {
+            if (state.TryConsumeThrow(out _))
+            {
+                throw new DocumentConcurrencyException("Simulated ABA race without explicit IDs.");
+            }
+
+            return inner.ExecutePushAsync(pushAction, cancellationToken);
+        }
+    }
+
+    private sealed class RecordingEventPublisher : IEventPublisher
+    {
+        public List<IReplicatedDocument> PublishedDocuments { get; } = [];
+
+        public Task PublishDocumentChangedEventAsync<TDocument>(
+            TDocument changedDocument,
+            CancellationToken cancellationToken)
+            where TDocument : IReplicatedDocument
+        {
+            PublishedDocuments.Add(changedDocument);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class TransientFailureCommandInterceptor : DbCommandInterceptor
+    {
+        private int _armTransient;
+        private int _armTerminal;
+        private int _injectedFailures;
+
+        public int InjectedFailures => Volatile.Read(ref _injectedFailures);
+
+        public void ArmTransientOnNextSysDateTimeOffset()
+        {
+            Interlocked.Exchange(ref _armTransient, 1);
+        }
+
+        public void ArmTerminalOnNextSysDateTimeOffset()
+        {
+            Interlocked.Exchange(ref _armTerminal, 1);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("SYSDATETIMEOFFSET()", StringComparison.OrdinalIgnoreCase))
+            {
+                if (Interlocked.Exchange(ref _armTransient, 0) == 1)
+                {
+                    Interlocked.Increment(ref _injectedFailures);
+                    throw new TimeoutException("Simulated transient SQL failure during timestamp stamping.");
+                }
+
+                if (Interlocked.Exchange(ref _armTerminal, 0) == 1)
+                {
+                    throw new InvalidOperationException("Simulated terminal failure during timestamp stamping.");
+                }
+            }
+
+            return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class TransientFailureTransactionInterceptor : DbTransactionInterceptor
+    {
+        private int _armTransient;
+        private int _injectedFailures;
+
+        public int InjectedFailures => Volatile.Read(ref _injectedFailures);
+
+        public void ArmTransientOnNextCommit()
+        {
+            Interlocked.Exchange(ref _armTransient, 1);
+        }
+
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(
+            DbTransaction transaction,
+            TransactionEventData eventData,
+            InterceptionResult result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _armTransient, 0) == 1)
+            {
+                Interlocked.Increment(ref _injectedFailures);
+                throw new TimeoutException("Simulated transient SQL failure during transaction commit.");
+            }
+
+            return base.TransactionCommittingAsync(transaction, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class NoOpUpdateWorkspaceService(
+        LiveDocsDbContext dbContext,
+        IEventPublisher eventPublisher)
+        : WorkspaceService(dbContext, eventPublisher)
+    {
+        protected override Workspace Update(ReplicatedWorkspace updatedDocument, Workspace entityToUpdate)
+        {
+            return entityToUpdate;
+        }
+    }
+
+    private sealed class TenantFilteredWorkspaceService(
+        LiveDocsDbContext dbContext,
+        IEventPublisher eventPublisher,
+        Guid hiddenDocumentId)
+        : WorkspaceService(dbContext, eventPublisher)
+    {
+        protected override IQueryable<Workspace> GetBaseEntityQuery()
+        {
+            return DbContext.Workspaces.Where(w => w.ReplicatedDocumentId != hiddenDocumentId);
+        }
+    }
+
+    private sealed class CompositeKeyTenantEntity : ISqlServerReplicatedEntity
+    {
+        public Guid TenantId { get; init; }
+        public Guid ReplicatedDocumentId { get; init; }
+        public required string Payload { get; set; }
+        public DateTimeOffset UpdatedAt { get; set; }
+        public bool IsDeleted { get; set; }
+
+        [Timestamp]
+        [SuppressMessage("Performance", "CA1819:Properties should not return arrays", Justification = "Test entity.")]
+        public byte[] RowVersion { get; set; } = [];
+    }
+
+    private sealed class CompositeKeyTenantDbContext(string connectionString) : DbContext
+    {
+        public DbSet<CompositeKeyTenantEntity> Items => Set<CompositeKeyTenantEntity>();
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            optionsBuilder.UseSqlServer(connectionString);
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder
+                .UseSqlServerReplicationFunctions()
+                .Entity<CompositeKeyTenantEntity>(entity =>
+                {
+                    entity.ToTable("CompositeTenantTestItems", "dbo");
+                    entity.HasKey(e => new { e.TenantId, e.ReplicatedDocumentId });
+                    entity.Property(e => e.Payload).HasMaxLength(100).IsRequired();
+                    entity.Property(e => e.UpdatedAt).HasColumnType("datetimeoffset(7)").IsRequired();
+                    entity.Property(e => e.RowVersion).IsRowVersion().IsRequired();
+                });
+        }
+    }
+
+    private sealed class CompositeKeyTenantDocumentService(
+        CompositeKeyTenantDbContext dbContext,
+        IEventPublisher eventPublisher,
+        Guid tenantId)
+        : SqlServerDocumentService<CompositeKeyTenantDbContext, CompositeKeyTenantEntity, BrokenReplicatedDocument>(
+            dbContext,
+            eventPublisher)
+    {
+        protected override IQueryable<CompositeKeyTenantEntity> GetBaseEntityQuery()
+        {
+            return DbContext.Items.Where(e => e.TenantId == tenantId);
+        }
+
+        protected override IQueryable<BrokenReplicatedDocument> ProjectToDocuments(
+            IQueryable<CompositeKeyTenantEntity> query) =>
+            query.Select(e => new BrokenReplicatedDocument
+            {
+                Id = e.ReplicatedDocumentId,
+                UpdatedAt = e.UpdatedAt,
+                IsDeleted = e.IsDeleted,
+            });
+
+        protected override BrokenReplicatedDocument MapToDocument(CompositeKeyTenantEntity entityToMap) =>
+            new()
+            {
+                Id = entityToMap.ReplicatedDocumentId,
+                UpdatedAt = entityToMap.UpdatedAt,
+                IsDeleted = entityToMap.IsDeleted,
+            };
+
+        protected override CompositeKeyTenantEntity Update(
+            BrokenReplicatedDocument updatedDocument,
+            CompositeKeyTenantEntity entityToUpdate)
+        {
+            entityToUpdate.Payload = $"updated-{tenantId:N}"[..24];
+            return entityToUpdate;
+        }
+
+        protected override Task<CompositeKeyTenantEntity> CreateAsync(
+            BrokenReplicatedDocument newDocument,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new CompositeKeyTenantEntity
+            {
+                TenantId = tenantId,
+                ReplicatedDocumentId = newDocument.Id,
+                Payload = $"created-{tenantId:N}"[..24],
                 UpdatedAt = newDocument.UpdatedAt,
                 IsDeleted = newDocument.IsDeleted,
             });

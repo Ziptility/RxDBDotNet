@@ -13,13 +13,6 @@ namespace RxDBDotNet.SqlServer;
 /// </summary>
 public static class SqlServerReplicationFunctions
 {
-    internal static readonly MethodInfo MinActiveRowVersionMethod =
-        typeof(SqlServerReplicationFunctions).GetMethod(
-            nameof(MinActiveRowVersion),
-            BindingFlags.Public | BindingFlags.Static,
-            Type.EmptyTypes)
-        ?? throw new InvalidOperationException($"Could not locate {nameof(MinActiveRowVersion)} method.");
-
     internal static readonly MethodInfo SysDateTimeOffsetMethod =
         typeof(SqlServerReplicationFunctions).GetMethod(
             nameof(SysDateTimeOffset),
@@ -33,25 +26,6 @@ public static class SqlServerReplicationFunctions
             BindingFlags.Public | BindingFlags.Static,
             [typeof(byte[])])
         ?? throw new InvalidOperationException($"Could not locate {nameof(IsRowVersionBeforeMinActive)} method.");
-
-    internal static readonly MethodInfo IsRowVersionLessThanMethod =
-        typeof(SqlServerReplicationFunctions).GetMethod(
-            nameof(IsRowVersionLessThan),
-            BindingFlags.Public | BindingFlags.Static,
-            [typeof(byte[]), typeof(byte[])])
-        ?? throw new InvalidOperationException($"Could not locate {nameof(IsRowVersionLessThan)} method.");
-
-    /// <summary>
-    /// Represents SQL Server's <c>MIN_ACTIVE_ROWVERSION()</c> built-in function inside EF Core LINQ queries.
-    /// </summary>
-    /// <returns>The lowest active <c>rowversion</c> in the current database (translated to SQL Server).</returns>
-    /// <exception cref="NotSupportedException">Always thrown if invoked directly outside an EF Core query.</exception>
-    public static byte[] MinActiveRowVersion()
-    {
-        throw new NotSupportedException(
-            $"{nameof(MinActiveRowVersion)} is only supported inside EF Core SQL Server queries. "
-            + "Ensure modelBuilder.ConfigureSqlServerReplication() is called in DbContext.OnModelCreating.");
-    }
 
     /// <summary>
     /// Represents SQL Server's <c>SYSDATETIMEOFFSET()</c> built-in function inside EF Core LINQ queries and bulk updates.
@@ -79,21 +53,6 @@ public static class SqlServerReplicationFunctions
         throw new NotSupportedException(
             $"{nameof(IsRowVersionBeforeMinActive)} is only supported inside EF Core SQL Server queries. "
             + "Ensure modelBuilder.ConfigureSqlServerReplication() is called in DbContext.OnModelCreating.");
-    }
-
-    /// <summary>
-    /// Compares two SQL Server <c>rowversion</c> values using T-SQL <c>&lt;</c> inside EF Core LINQ queries,
-    /// with unsigned big-endian byte-order comparison when evaluated in memory.
-    /// </summary>
-    /// <param name="left">The left-hand <c>rowversion</c> value.</param>
-    /// <param name="right">The right-hand <c>rowversion</c> value.</param>
-    /// <returns><see langword="true"/> if <paramref name="left"/> is strictly less than <paramref name="right"/>.</returns>
-    public static bool IsRowVersionLessThan(byte[] left, byte[] right)
-    {
-        ArgumentNullException.ThrowIfNull(left);
-        ArgumentNullException.ThrowIfNull(right);
-
-        return left.AsSpan().SequenceCompareTo(right) < 0;
     }
 
     /// <summary>

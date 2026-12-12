@@ -168,23 +168,23 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
 
         var seenIds = new HashSet<Guid>();
 
-        foreach (var documentId in concurrencyException.ConflictingDocumentIds)
+        if (concurrencyException.ConflictingDocumentIds.Count > 0)
         {
-            if (!seenIds.Add(documentId))
+            foreach (var documentId in concurrencyException.ConflictingDocumentIds)
             {
-                continue;
+                if (!seenIds.Add(documentId))
+                {
+                    continue;
+                }
+
+                var currentDocument = await documentService.GetDocumentByIdAsync(documentId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (currentDocument != null)
+                {
+                    conflicts.Add(currentDocument);
+                }
             }
 
-            var currentDocument = await documentService.GetDocumentByIdAsync(documentId, cancellationToken)
-                .ConfigureAwait(false);
-            if (currentDocument != null)
-            {
-                conflicts.Add(currentDocument);
-            }
-        }
-
-        if (conflicts.Count > 0)
-        {
             return conflicts;
         }
 

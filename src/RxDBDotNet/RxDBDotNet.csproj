@@ -37,7 +37,7 @@
         <EmbedUntrackedSources>true</EmbedUntrackedSources>
     </PropertyGroup>
     <ItemGroup>
-        <PackageReference Include="HotChocolate.AspNetCore" Version="13.9.21" />
+        <PackageReference Include="HotChocolate.AspNetCore" Version="16.8.2" />
         <PackageReference Include="HotChocolate.Data" Version="13.9.21" />
         <PackageReference Include="HotChocolate.Types" Version="13.9.21" />
         <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.34" />

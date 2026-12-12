@@ -9,12 +9,45 @@ set -euo pipefail
 readonly TLA_VERSION="v1.7.4"
 readonly TLA_URL="https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar"
 readonly TLA_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+readonly TLC_WORKERS="1"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
 SPEC_DIR="${REPO_ROOT}/formal/replication-protocol"
 SPEC_FILE="${SPEC_DIR}/RxDBReplicationProtocol.tla"
-TLC_WORKERS="${TLC_WORKERS:-auto}"
+
+TLA_JAR=""
+TMP_META_ROOT=""
+TMP_DOWNLOAD_JAR=""
+CURL_PID=""
+
+cleanup() {
+    if [[ -n "$CURL_PID" ]]; then
+        kill "$CURL_PID" 2>/dev/null || true
+        wait "$CURL_PID" 2>/dev/null || true
+        CURL_PID=""
+    fi
+    if [[ -n "$TMP_DOWNLOAD_JAR" ]]; then
+        rm -f "$TMP_DOWNLOAD_JAR"
+        TMP_DOWNLOAD_JAR=""
+    fi
+    if [[ -n "$TMP_META_ROOT" ]]; then
+        rm -rf "$TMP_META_ROOT"
+        TMP_META_ROOT=""
+    fi
+}
+
+on_signal() {
+    local sig="$1"
+    local code="$2"
+    cleanup
+    trap - "$sig" EXIT
+    exit "$code"
+}
+
+trap cleanup EXIT
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
 
 compute_sha256() {
     local target="$1"
@@ -24,14 +57,16 @@ compute_sha256() {
         shasum -a 256 "$target" | awk '{print $1}'
     else
         echo "Error: neither sha256sum nor shasum is available to verify tla2tools.jar" >&2
-        return 1
+        return 2
     fi
 }
 
 verify_jar_sha256() {
     local jar_path="$1"
     local actual_sha
-    actual_sha="$(compute_sha256 "$jar_path")" || return 1
+    if ! actual_sha="$(compute_sha256 "$jar_path")"; then
+        return 2
+    fi
     if [[ "$actual_sha" != "$TLA_SHA256" ]]; then
         echo "Error: SHA-256 mismatch for ${jar_path}" >&2
         echo "  expected: ${TLA_SHA256}" >&2
@@ -41,30 +76,38 @@ verify_jar_sha256() {
 }
 
 resolve_tla_jar() {
-    if [[ -n "${TLA2TOOLS_JAR:-}" ]]; then
-        if [[ ! -f "$TLA2TOOLS_JAR" ]]; then
-            echo "Error: TLA2TOOLS_JAR does not exist: ${TLA2TOOLS_JAR}" >&2
+    local jar_path
+    if [[ -n "${TLA2TOOLS_CACHE:-}" ]]; then
+        jar_path="$TLA2TOOLS_CACHE"
+    else
+        local cache_root
+        if [[ -n "${XDG_CACHE_HOME:-}" ]]; then
+            cache_root="$XDG_CACHE_HOME"
+        elif [[ -n "${HOME:-}" ]]; then
+            cache_root="${HOME}/.cache"
+        else
+            echo "Error: TLA2TOOLS_CACHE, XDG_CACHE_HOME, or HOME must be set" >&2
             return 1
         fi
-        if ! verify_jar_sha256 "$TLA2TOOLS_JAR"; then
-            return 1
-        fi
-        printf '%s\n' "$TLA2TOOLS_JAR"
-        return 0
+        jar_path="${cache_root}/rxdbdotnet/tla2tools-${TLA_VERSION}.jar"
     fi
 
-    local cache_root="${XDG_CACHE_HOME:-${HOME}/.cache}"
-    local jar_path="${TLA2TOOLS_CACHE:-${cache_root}/rxdbdotnet/tla2tools-${TLA_VERSION}.jar}"
-    local jar_dir
-    jar_dir="$(dirname -- "$jar_path")"
+    if [[ -e "$jar_path" && ! -f "$jar_path" ]]; then
+        echo "Error: TLA2TOOLS_CACHE path exists and is not a regular file: ${jar_path}" >&2
+        return 1
+    fi
 
     if [[ -f "$jar_path" ]]; then
-        if ! verify_jar_sha256 "$jar_path"; then
+        local verify_rc=0
+        verify_jar_sha256 "$jar_path" || verify_rc=$?
+        if [[ "$verify_rc" -eq 1 ]]; then
             rm -f "$jar_path"
             echo "Removed corrupted cached jar at ${jar_path}; re-run to re-download." >&2
             return 1
+        elif [[ "$verify_rc" -ne 0 ]]; then
+            return "$verify_rc"
         fi
-        printf '%s\n' "$jar_path"
+        TLA_JAR="$jar_path"
         return 0
     fi
 
@@ -73,24 +116,38 @@ resolve_tla_jar() {
         return 1
     fi
 
-    mkdir -p "$jar_dir"
-    local tmp_jar
-    tmp_jar="$(mktemp "${jar_dir}/tla2tools.XXXXXX.jar")"
+    local jar_dir
+    jar_dir="$(dirname -- "$jar_path")" || return 1
+    mkdir -p "$jar_dir" || return 1
+    TMP_DOWNLOAD_JAR="$(mktemp "${jar_dir}/tla2tools.jar.XXXXXX")" || return 1
 
     echo "Downloading tla2tools.jar (${TLA_VERSION}) to ${jar_path}..." >&2
-    if ! curl -fsSL --retry 3 --retry-delay 2 -o "$tmp_jar" "$TLA_URL"; then
-        rm -f "$tmp_jar"
+    local curl_rc=0
+    curl -fsSL --retry 3 --retry-delay 2 -o "$TMP_DOWNLOAD_JAR" "$TLA_URL" &
+    CURL_PID=$!
+    wait "$CURL_PID" || curl_rc=$?
+    CURL_PID=""
+
+    if [[ "$curl_rc" -ne 0 ]]; then
+        rm -f "$TMP_DOWNLOAD_JAR"
+        TMP_DOWNLOAD_JAR=""
         echo "Error: failed to download ${TLA_URL}" >&2
         return 1
     fi
 
-    if ! verify_jar_sha256 "$tmp_jar"; then
-        rm -f "$tmp_jar"
+    if ! verify_jar_sha256 "$TMP_DOWNLOAD_JAR"; then
+        rm -f "$TMP_DOWNLOAD_JAR"
+        TMP_DOWNLOAD_JAR=""
         return 1
     fi
 
-    mv -f "$tmp_jar" "$jar_path"
-    printf '%s\n' "$jar_path"
+    if ! mv -f "$TMP_DOWNLOAD_JAR" "$jar_path"; then
+        rm -f "$TMP_DOWNLOAD_JAR"
+        TMP_DOWNLOAD_JAR=""
+        return 1
+    fi
+    TMP_DOWNLOAD_JAR=""
+    TLA_JAR="$jar_path"
 }
 
 if ! command -v java >/dev/null 2>&1; then
@@ -103,17 +160,14 @@ if [[ ! -f "$SPEC_FILE" ]]; then
     exit 1
 fi
 
-TLA_JAR="$(resolve_tla_jar)" || exit 1
+resolve_tla_jar
 if [[ -z "$TLA_JAR" ]]; then
     echo "Error: failed to resolve tla2tools.jar" >&2
     exit 1
 fi
 
-TMP_META_ROOT="$(mktemp -d)"
-cleanup() {
-    rm -rf "$TMP_META_ROOT"
-}
-trap cleanup EXIT
+tmp_base="${TMPDIR:-/tmp}"
+TMP_META_ROOT="$(mktemp -d "${tmp_base%/}/check_tla.XXXXXX")"
 
 run_tlc() {
     local cfg_path="$1"
@@ -140,16 +194,206 @@ print_tlc_summary() {
     echo "  [PASS] ${label}: ${stats:-ok} (${elapsed:-done})"
 }
 
+parse_cfg_tokens() {
+    local cfg_path="$1"
+    awk '
+        BEGIN {
+            comment_depth = 0
+            parse_err = 0
+        }
+        {
+            line = $0
+            gsub(/\r/, "", line)
+            n = length(line)
+            clean = ""
+            i = 1
+            while (i <= n) {
+                if (comment_depth > 0) {
+                    two = substr(line, i, 2)
+                    if (two == "(*") {
+                        comment_depth++
+                        i += 2
+                    } else if (two == "*)") {
+                        comment_depth--
+                        clean = clean " "
+                        i += 2
+                    } else {
+                        i++
+                    }
+                    continue
+                }
+                two = substr(line, i, 2)
+                if (two == "\\*") {
+                    break
+                }
+                if (two == "(*") {
+                    comment_depth++
+                    clean = clean " "
+                    i += 2
+                    continue
+                }
+                ch = substr(line, i, 1)
+                if (ch == "\"") {
+                    i++
+                    closed = 0
+                    while (i <= n) {
+                        sc = substr(line, i, 1)
+                        if (sc == "\\" && i < n) {
+                            i += 2
+                            continue
+                        }
+                        if (sc == "\"") {
+                            closed = 1
+                            i++
+                            break
+                        }
+                        i++
+                    }
+                    if (!closed) {
+                        print "Error: unterminated string literal in TLC config" > "/dev/stderr"
+                        parse_err = 1
+                        exit 1
+                    }
+                    clean = clean " __STRING__ "
+                    continue
+                }
+                clean = clean ch
+                i++
+            }
+            count = split(clean, toks, /[ \t]+/)
+            for (j = 1; j <= count; j++) {
+                if (toks[j] != "") {
+                    print toks[j]
+                }
+            }
+        }
+        END {
+            if (parse_err) {
+                exit 1
+            }
+            if (comment_depth > 0) {
+                print "Error: unterminated block comment in TLC config" > "/dev/stderr"
+                exit 1
+            }
+        }
+    ' "$cfg_path"
+}
+
+verify_cfg_deadlock_enabled() {
+    local cfg_path="$1"
+    local mode="$2"
+    local tokens
+    if ! tokens="$(parse_cfg_tokens "$cfg_path")"; then
+        echo "Error: failed to parse TLC configuration ${cfg_path}" >&2
+        return 1
+    fi
+    CFG_PATH="$cfg_path" DEADLOCK_MODE="$mode" awk '
+        BEGIN {
+            cfg = ENVIRON["CFG_PATH"]
+            mode = ENVIRON["DEADLOCK_MODE"]
+            expect_val = 0
+            seen_true = 0
+            err = 0
+        }
+        {
+            tok = $0
+            if (tok == "") {
+                next
+            }
+            if (expect_val) {
+                if (tok != "TRUE") {
+                    printf "Error: %s sets CHECK_DEADLOCK %s (deadlock checking must stay enabled).\n", cfg, tok > "/dev/stderr"
+                    err = 1
+                    exit 1
+                }
+                seen_true++
+                expect_val = 0
+                next
+            }
+            if (tok == "CHECK_DEADLOCK") {
+                expect_val = 1
+            }
+        }
+        END {
+            if (err) {
+                exit 1
+            }
+            if (expect_val) {
+                printf "Error: %s has CHECK_DEADLOCK without a value.\n", cfg > "/dev/stderr"
+                exit 1
+            }
+            if (mode == "require-true" && seen_true == 0) {
+                printf "Error: %s must explicitly declare CHECK_DEADLOCK TRUE.\n", cfg > "/dev/stderr"
+                exit 1
+            }
+        }
+    ' <<< "$tokens"
+}
+
+extract_cfg_properties() {
+    local cfg_path="$1"
+    local tokens
+    if ! tokens="$(parse_cfg_tokens "$cfg_path")"; then
+        echo "Error: failed to parse TLC configuration ${cfg_path}" >&2
+        return 1
+    fi
+    awk '
+        BEGIN {
+            in_props = 0
+            kw["SPECIFICATION"] = 1
+            kw["INIT"] = 1
+            kw["NEXT"] = 1
+            kw["CONSTANT"] = 1
+            kw["CONSTANTS"] = 1
+            kw["INVARIANT"] = 1
+            kw["INVARIANTS"] = 1
+            kw["PROPERTY"] = 1
+            kw["PROPERTIES"] = 1
+            kw["CONSTRAINT"] = 1
+            kw["CONSTRAINTS"] = 1
+            kw["ACTION_CONSTRAINT"] = 1
+            kw["ACTION_CONSTRAINTS"] = 1
+            kw["SYMMETRY"] = 1
+            kw["VIEW"] = 1
+            kw["ALIAS"] = 1
+            kw["POSTCONDITION"] = 1
+            kw["CHECK_DEADLOCK"] = 1
+            kw["TYPE"] = 1
+            kw["TYPE_CONSTRAINT"] = 1
+            kw["TERMINAL"] = 1
+            kw["CONJECTURE"] = 1
+        }
+        {
+            tok = $0
+            if (tok == "") {
+                next
+            }
+            if (tok == "PROPERTY" || tok == "PROPERTIES") {
+                in_props = 1
+                next
+            }
+            if (tok in kw) {
+                in_props = 0
+                next
+            }
+            if (in_props) {
+                print tok
+            }
+        }
+    ' <<< "$tokens"
+}
+
 echo "Verifying safe configuration: Protocol.cfg (deadlock checking enabled, workers=${TLC_WORKERS})..."
 if [[ ! -f "${SPEC_DIR}/Protocol.cfg" ]]; then
     echo "Error: TLC configuration not found at ${SPEC_DIR}/Protocol.cfg" >&2
     exit 1
 fi
+verify_cfg_deadlock_enabled "${SPEC_DIR}/Protocol.cfg" "require-true" || exit 1
 protocol_out="${TMP_META_ROOT}/protocol.log"
 protocol_rc=0
 run_tlc "${SPEC_DIR}/Protocol.cfg" "${TMP_META_ROOT}/meta-protocol" "$protocol_out" || protocol_rc=$?
 
-if [[ "$protocol_rc" -ne 0 ]] || ! grep -q "Model checking completed. No error has been found." "$protocol_out"; then
+if [[ "$protocol_rc" -ne 0 ]] || ! grep -Fqx "Model checking completed. No error has been found." "$protocol_out"; then
     echo "Error: Protocol.cfg failed TLC verification (exit code ${protocol_rc})." >&2
     cat "$protocol_out" >&2
     exit 1
@@ -169,6 +413,7 @@ verify_invariant_finding() {
         echo "Error: TLC configuration not found at ${cfg_path}" >&2
         exit 1
     fi
+    verify_cfg_deadlock_enabled "$cfg_path" "forbid-false" || exit 1
     run_tlc "$cfg_path" "${TMP_META_ROOT}/meta-${cfg_name}" "$out_file" || rc=$?
 
     if [[ "$rc" -ne 12 ]]; then
@@ -186,6 +431,47 @@ verify_invariant_finding() {
     print_tlc_summary "${cfg_name} -> ${expected_invariant}" "$out_file"
 }
 
+has_expected_liveness_cycle() {
+    local expected_action="$1"
+    local out_file="$2"
+    EXPECTED_ACTION="$expected_action" awk '
+        BEGIN {
+            action = ENVIRON["EXPECTED_ACTION"]
+            prefix = "<" action " "
+            last_action = ""
+            matched = 0
+        }
+        {
+            gsub(/\r/, "")
+            if ($0 ~ /^Back to state [0-9]+: </) {
+                pos = index($0, ": <")
+                if (pos > 0 && substr($0, pos + 2, length(prefix)) == prefix) {
+                    matched = 1
+                }
+                next
+            }
+            if ($0 ~ /^State [0-9]+: </) {
+                pos = index($0, ": <")
+                if (pos > 0 && substr($0, pos + 2, length(prefix)) == prefix) {
+                    last_action = action
+                } else {
+                    last_action = "OTHER"
+                }
+                next
+            }
+            if ($0 ~ /^State [0-9]+: Stuttering[ \t]*$/) {
+                if (last_action == action) {
+                    matched = 1
+                }
+                next
+            }
+        }
+        END {
+            exit (matched ? 0 : 1)
+        }
+    ' "$out_file"
+}
+
 verify_liveness_finding() {
     local cfg_name="$1"
     local expected_property="$2"
@@ -200,13 +486,12 @@ verify_liveness_finding() {
         echo "Error: TLC configuration not found at ${cfg_path}" >&2
         exit 1
     fi
-    declared_props="$(awk '
-        /^[[:space:]]*PROPERTIES[[:space:]]*$/ { in_props=1; next }
-        /^[[:space:]]*(SPECIFICATION|INIT|NEXT|CHECK_DEADLOCK|CONSTANTS|CONSTANT|INVARIANTS|INVARIANT|SYMMETRY|CONSTRAINT|ACTION_CONSTRAINT|VIEW|ALIAS|POSTCONDITION)([[:space:]]|$)/ { in_props=0 }
-        in_props && !/^[[:space:]]*(\\\*|$)/ { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print }
-    ' "$cfg_path")"
+    verify_cfg_deadlock_enabled "$cfg_path" "forbid-false" || exit 1
+    if ! declared_props="$(extract_cfg_properties "$cfg_path")"; then
+        exit 1
+    fi
     if [[ "$declared_props" != "$expected_property" ]]; then
-        echo "Error: ${cfg_name} must declare only ${expected_property} under PROPERTIES (found: ${declared_props:-<none>})." >&2
+        echo "Error: ${cfg_name} must declare only ${expected_property} under PROPERTY/PROPERTIES (found: ${declared_props:-<none>})." >&2
         exit 1
     fi
 
@@ -224,7 +509,7 @@ verify_liveness_finding() {
         exit 1
     fi
 
-    if ! grep -Eq "Back to state [0-9]+: <${expected_action} " "$out_file"; then
+    if ! has_expected_liveness_cycle "$expected_action" "$out_file"; then
         echo "Error: ${cfg_name} counterexample did not produce expected ${expected_action} cycle." >&2
         cat "$out_file" >&2
         exit 1

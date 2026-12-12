@@ -39,7 +39,7 @@
     <ItemGroup>
         <PackageReference Include="HotChocolate.AspNetCore" Version="13.9.21" />
         <PackageReference Include="HotChocolate.Data" Version="13.9.21" />
-        <PackageReference Include="HotChocolate.Types" Version="13.9.21" />
+        <PackageReference Include="HotChocolate.Types" Version="16.8.2" />
         <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.34" />
         <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.34" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.Analyzers" Version="8.0.34" />

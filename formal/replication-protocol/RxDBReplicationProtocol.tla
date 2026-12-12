@@ -18,10 +18,11 @@
 (*       SaveChangesAsync, so hosts must override UpdatedAt at commit time *)
 (*       (or serialize commits) to satisfy TimestampMode = "AtCommit".     *)
 (*   - SubscriptionResolver<TDocument>.DocumentChangedStream               *)
-(*       Authorized, non-mutating, FIFO topic filtering. PushCommit models *)
-(*       per-document filtering over a batch; default SubscriptionResolver *)
-(*       filters whole DocumentPullBulk payloads via Exists(...) and       *)
-(*       relies on DefaultEventPublisher emitting single-document bulks.   *)
+(*       Authorized, non-mutating, FIFO per-document topic filtering.      *)
+(*       PushCommit models per-document filtering over a batch, matching   *)
+(*       default SubscriptionResolver<TDocument>'s per-document filtering  *)
+(*       over non-empty DocumentPullBulk payloads without mutating shared  *)
+(*       broadcast bulks.                                                  *)
 (*   - IDocumentService<TDocument> persistence contract boundaries         *)
 (*       Optimistic concurrency control (OCC) vs. unprotected TOCTOU,      *)
 (*       and commit-order timestamp assignment vs. pre-commit stamping.    *)
@@ -75,8 +76,8 @@ ClientPerms(c) ==
       [] c = "writerA" -> {"Read", "Create", "Update", "Delete"}
       [] c = "writerB" -> {"Read", "Create", "Update", "Delete"}
 
-\* Per-subscriber topic/scope filter (modeled per document; default SubscriptionResolver filters
-\* whole DocumentPullBulk payloads via Exists(...) relying on DefaultEventPublisher single-doc bulks)
+\* Per-subscriber topic/scope filter (modeled per document, matching default SubscriptionResolver's
+\* per-document filtering over non-empty DocumentPullBulk payloads without mutating shared bulks)
 ClientSubTopics(c) ==
     CASE c = "unauth"  -> {}
       [] c = "reader"  -> {"t1"}

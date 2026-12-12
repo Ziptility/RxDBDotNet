@@ -136,9 +136,9 @@ var document = new LiveDoc
 
 When a client subscribes to `streamLiveDoc(topics: ["workspace-..."])`:
 
-- If `topics` is `null` or empty, the default `SubscriptionResolver<TDocument>` yields all events on `Stream_{typeof(TDocument).Name}`.
-- If `topics` is non-empty, an event is yielded only when at least one document in the bulk has a `Topics` entry intersecting `topics` (`StringComparer.Ordinal`).
-- Empty bulks (`Documents.Count == 0`) are always yielded to preserve checkpoint continuity.
+- If `topics` is `null` or empty, the default `SubscriptionResolver<TDocument>` yields all events on `Stream_{typeof(TDocument).Name}` unchanged.
+- If `topics` is non-empty, the default `SubscriptionResolver<TDocument>` filters `Documents` per document (`StringComparer.Ordinal`) and yields a new `DocumentPullBulk<TDocument>` containing only matching documents (preserving `Checkpoint` without mutating the shared broadcast bulk), skipping non-empty bulks with zero matching documents.
+- Empty bulks (`Documents.Count == 0`) are always yielded unchanged to preserve checkpoint continuity.
 
 > **Security note:** Client-supplied `topics` are a delivery filter, not a tenant isolation boundary on their own. Enforce tenant or row-level authorization in a custom `SubscriptionResolver<TDocument>` subclass so callers cannot subscribe to another tenant's topics.
 

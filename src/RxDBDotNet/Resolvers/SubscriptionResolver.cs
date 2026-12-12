@@ -2,7 +2,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -40,12 +39,17 @@ public class SubscriptionResolver<TDocument> where TDocument : IReplicatedDocume
     {
         ArgumentNullException.ThrowIfNull(eventReceiver);
         ArgumentNullException.ThrowIfNull(context);
-        return DocumentChangedStreamInternal(eventReceiver, topics, cancellationToken);
+
+        var topicSet = topics is { Count: > 0 }
+            ? new HashSet<string>(topics, StringComparer.Ordinal)
+            : null;
+
+        return DocumentChangedStreamInternal(eventReceiver, topicSet, cancellationToken);
     }
 
     private static async IAsyncEnumerable<DocumentPullBulk<TDocument>> DocumentChangedStreamInternal(
         ITopicEventReceiver eventReceiver,
-        List<string>? topics,
+        HashSet<string>? topicSet,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var streamName = $"Stream_{typeof(TDocument).Name}";
@@ -60,33 +64,72 @@ public class SubscriptionResolver<TDocument> where TDocument : IReplicatedDocume
                                .WithCancellation(cancellationToken)
                                .ConfigureAwait(false))
             {
-                if (ShouldYieldDocument(result, topics))
+                var filtered = FilterBulkByTopics(result, topicSet);
+                if (filtered is not null)
                 {
-                    yield return result;
+                    yield return filtered;
                 }
             }
         }
     }
 
     /// <summary>
-    /// Determines if a document should be yielded based on topic filtering.
-    /// Empty document sets are always yielded to maintain checkpoint consistency.
-    /// Documents are filtered based on topic subscription if topics are specified.
+    /// Filters a broadcast document bulk to only the documents matching the subscribed topics.
+    /// Empty document sets are always preserved to maintain checkpoint consistency, and
+    /// filtered batches are returned as new instances so shared broadcast bulks are never mutated.
     /// </summary>
     /// <param name="result">The bulk result of the document pull operation.</param>
-    /// <param name="topics">The list of topics to filter the documents by. If null or empty, all documents are yielded.</param>
-    private static bool ShouldYieldDocument(
+    /// <param name="topicSet">The set of subscribed topics, or <see langword="null" /> to yield all documents unchanged.</param>
+    /// <returns>
+    /// The original bulk when empty or unfiltered, a new bulk containing only matching documents when
+    /// at least one document matches, or <see langword="null" /> when no documents match.
+    /// </returns>
+    private static DocumentPullBulk<TDocument>? FilterBulkByTopics(
         DocumentPullBulk<TDocument> result,
-        List<string>? topics)
+        HashSet<string>? topicSet)
     {
-        if (result.Documents.Count == 0)
+        if (result.Documents.Count == 0 || topicSet is null)
         {
-            return true; // Always yield empty updates to maintain checkpoint consistency
+            return result; // Always yield empty updates for checkpoint consistency, or unfiltered batches unchanged
         }
 
-        return topics is null
-            || topics.Count == 0
-            || result.Documents.Exists(doc =>
-                doc.Topics?.Intersect(topics, StringComparer.Ordinal).Any() == true);
+        List<TDocument>? matchingDocuments = null;
+        foreach (var document in result.Documents)
+        {
+            if (MatchesAnyTopic(document, topicSet))
+            {
+                matchingDocuments ??= [];
+                matchingDocuments.Add(document);
+            }
+        }
+
+        if (matchingDocuments is null)
+        {
+            return null;
+        }
+
+        return new DocumentPullBulk<TDocument>
+        {
+            Documents = matchingDocuments,
+            Checkpoint = result.Checkpoint,
+        };
+    }
+
+    private static bool MatchesAnyTopic(TDocument document, HashSet<string> topicSet)
+    {
+        if (document.Topics is null || document.Topics.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var topic in document.Topics)
+        {
+            if (topicSet.Contains(topic))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

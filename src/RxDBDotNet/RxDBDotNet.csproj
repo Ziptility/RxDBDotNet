@@ -4,7 +4,7 @@
         <Nullable>enable</Nullable>
         <Features>strict</Features>
         <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
-        <AnalysisLevel>latest</AnalysisLevel>
+        <AnalysisLevel>8.0</AnalysisLevel>
         <EnableNETAnalyzers>true</EnableNETAnalyzers>
         <GenerateDocumentationFile>True</GenerateDocumentationFile>
         <AnalysisMode>All</AnalysisMode>

@@ -112,14 +112,10 @@ jobs:
     permissions:
       contents: read
 
-    env:
-      TLA2TOOLS_CACHE: ${{ runner.temp }}/tla2tools-cache/tla2tools-v1.7.4.jar
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || '' }}
           persist-credentials: false
 
       - name: Setup Java
@@ -141,4 +137,6 @@ jobs:
         run: python3 -B -m unittest scripts/test_check_tla.py
 
       - name: Verify TLA+ replication protocol specification
+        env:
+          TLA2TOOLS_CACHE: ${{ runner.temp }}/tla2tools-cache/tla2tools-v1.7.4.jar
         run: ./scripts/check_tla.sh

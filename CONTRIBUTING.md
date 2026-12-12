@@ -1,87 +1,75 @@
-<!-- CONTRIBUTING.md -->
 # Contributing to RxDBDotNet
 
-We're thrilled that you're interested in contributing to RxDBDotNet! This document provides guidelines for doing so. By participating in this project, you agree to its terms.
+Thank you for your interest in contributing to **RxDBDotNet**! This guide covers how to set up your environment, run local verification, and submit pull requests.
 
-## Table of Contents
-
-- [Contributing to RxDBDotNet](#contributing-to-rxdbdotnet)
-  - [Table of Contents](#table-of-contents)
-  - [Code of Conduct](#code-of-conduct)
-  - [Getting Started](#getting-started)
-  - [Development Workflow](#development-workflow)
-  - [Submitting Changes](#submitting-changes)
-  - [Pull Request Titles](#pull-request-titles)
-  - [Coding Standards](#coding-standards)
-  - [Testing](#testing)
-  - [Documentation](#documentation)
-  - [Community](#community)
-  - [Reporting Security Issues](#reporting-security-issues)
+> **Using a coding agent or looking for exact repository contracts?** See [AGENTS.md](AGENTS.md) and the runbooks under `.agents/skills/`.
 
 ## Code of Conduct
 
-This project and everyone participating in it is governed by our [Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code.
+All participants are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Getting Started
+## Prerequisites
 
-1. Fork the repository on GitHub.
-2. Clone your fork locally.
-3. Set up the development environment by following the instructions in the README.md file.
+- **.NET 8.0 SDK** (`global.json` pins the minimum SDK version)
+- **Python 3** (for repository hygiene guard scripts)
+- **JDK 17+** (for TLA+/TLC formal verification via `./scripts/check_tla.sh`)
+- **Docker** (or a compatible container runtime, for SQL Server & Redis integration tests and the example app)
+- **Node.js 22+ & npm** (when working on `example/livedocs-client`)
 
 ## Development Workflow
 
-We use a trunk-based development model:
+1. Fork `Ziptility/RxDBDotNet` and clone your fork.
+2. Create a short-lived branch from `main`.
+3. For bug fixes, write a failing reproduction test first (Red/Green TDD) in the appropriate test layer (unit, `CsCheck` property, or real SQL Server/Redis integration test).
+4. Implement your change and update relevant documentation (`README.md`, `docs/`, `CHANGELOG.md`, XML doc comments).
+5. If your change affects replication protocol, checkpointing, authorization, or subscription semantics, update `formal/replication-protocol/RxDBReplicationProtocol.tla` (and configs/docs as needed) and verify with `./scripts/check_tla.sh`.
+6. Sign every commit (`git commit -S`) — branch protection on `main` enforces signed commits.
+7. Open a pull request against `main` using a [Conventional Commits](https://www.conventionalcommits.org/) title (e.g., `feat: ...`, `fix: ...`, `docs: ...`, `fix!: ...` for breaking changes). Pull requests are squash-merged, so the PR title becomes the commit message on `main`.
 
-1. Create a new branch for your feature or bug fix. Keep it short-lived.
-2. Make your changes in that branch.
-3. Write or update tests as needed.
-4. Update documentation to reflect your changes.
-5. Ensure all tests pass and the build is successful.
-6. Create a pull request to merge your changes into the main branch.
+## Local Verification
 
-## Submitting Changes
+Run these checks from the repository root before opening or updating a pull request:
 
-1. Push your changes to your fork on GitHub.
-2. Create a pull request from your fork to the main RxDBDotNet repository.
-3. Provide a clear title for your pull request that follows the [Conventional Commits](https://www.conventionalcommits.org/) syntax.
-4. Provide a clear description of the changes in your pull request.
-5. Link any relevant issues in the pull request description.
-6. Be prepared to address feedback and make additional changes if requested.
+```bash
+# 1. NuGet lockfile bijection and tracked-secret guards
+python3 -B -m unittest scripts/test_check_nuget_lockfiles.py
+python3 -B scripts/check-nuget-lockfiles.py
+python3 -B -m unittest scripts/test_check_tracked_secrets.py
+python3 -B scripts/check-tracked-secrets.py
 
-Note: We use squash merges for all pull requests. The pull request title will be used as the commit message in the main branch, so it's crucial that it follows the Conventional Commits syntax.
+# 2. Locked restore, zero-warning Release build, and NuGet pack check
+dotnet restore --locked-mode
+dotnet build --configuration Release --no-restore
+dotnet pack src/RxDBDotNet/RxDBDotNet.csproj --configuration Release --no-build --no-restore --output ./artifacts/nuget-check
+rm -rf ./artifacts/nuget-check
 
-## Pull Request Titles
+# 3. Run the test suite (requires Docker for SQL Server & Redis integration tests)
+dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj --configuration Release --no-build
 
-We follow the [Conventional Commits](https://www.conventionalcommits.org/) specification for our pull request titles. This leads to more readable messages that are easy to follow when looking through the project history.
+# 4. Formal protocol verification (TLA+ / TLC)
+python3 -B -m unittest scripts/test_check_tla.py
+./scripts/check_tla.sh
+```
 
-## Coding Standards
+If you changed `example/livedocs-client`:
 
-- Follow the existing code style in the project.
-- Use meaningful variable and function names.
-- Write clear comments for complex logic.
-- Please make sure your code works with nullable reference types enabled.
-- Use C# 8.0+ features where appropriate.
+```bash
+cd example/livedocs-client
+npm ci
+npm run build
+```
 
-## Testing
+If you added or updated NuGet package references, regenerate `packages.lock.json` files with `dotnet restore --force-evaluate` and re-run `python3 -B scripts/check-nuget-lockfiles.py`.
 
-- Write unit tests for new functionality.
-- Please make sure all existing tests pass before submitting your changes.
-- Aim for high test coverage, especially for critical paths.
+## Coding & Testing Standards
 
-## Documentation
+- Follow the formatting and Roslyn analyzer rules in `.editorconfig`.
+- Compiler warnings and analyzer diagnostics are treated as errors (`TreatWarningsAsErrors=true`, `AnalysisMode=All`, `Nullable=enable`).
+- Keep `QueryResolver<TDocument>`, `MutationResolver<TDocument>`, and `SubscriptionResolver<TDocument>` free of constructor injection per Hot Chocolate `13.x` resolver DI rules.
+- Prefer real SQL Server and Redis integration tests (`[Collection("DockerSetup")]`) over custom mock database or broker emulators, and use deterministic seeded `CsCheck` property tests for protocol and serialization invariants.
+- Never commit secrets, tokens, or machine-local absolute paths.
 
-- Update the README.md if you change functionality.
-- Document public APIs using XML comments.
-- Keep documentation clear, concise, and up-to-date.
+## Governance & Security
 
-## Community
-
-- Be respectful and constructive in discussions.
-- Help others who have questions.
-- Share your knowledge and experiences.
-
-## Reporting Security Issues
-
-If you discover a security vulnerability, please do not raise it in a public issue. Instead, you can report it privately using the instructions in our [Security Policy](./SECURITY.md). This ensures we can address the issue responsibly before publicly disclosing it.
-
-Thank you for contributing to RxDBDotNet!
+- Review [GOVERNANCE.md](GOVERNANCE.md) for maintainership, breaking-change approval, and release policies.
+- **Do not report security vulnerabilities in public issues.** Follow [SECURITY.md](SECURITY.md) to submit a private vulnerability report.

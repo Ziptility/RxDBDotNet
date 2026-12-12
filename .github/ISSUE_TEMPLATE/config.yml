@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability
+    url: https://github.com/Ziptility/RxDBDotNet/security/advisories/new
+    about: Report suspected security vulnerabilities privately via GitHub Security Advisories.
+  - name: Documentation & Guides
+    url: https://github.com/Ziptility/RxDBDotNet/tree/main/docs
+    about: Browse setup, authentication, security model, checkpoint precision, formal verification, and migration guides.

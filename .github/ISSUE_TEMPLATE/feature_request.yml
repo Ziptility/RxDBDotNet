@@ -1,0 +1,56 @@
+name: Feature request
+description: Propose a new feature, API enhancement, or protocol improvement for RxDBDotNet
+title: "feat: "
+labels:
+  - feat
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping shape RxDBDotNet! Breaking API, GraphQL schema, or protocol proposals are reviewed under [GOVERNANCE.md](https://github.com/Ziptility/RxDBDotNet/blob/main/GOVERNANCE.md).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: Describe the use case or limitation you are running into.
+      placeholder: What problem are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the API, configuration option, GraphQL schema behavior, or workflow you would like.
+      placeholder: Include example C# configuration or GraphQL SDL if helpful...
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Describe any workarounds or alternative designs you considered.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: compatibility
+    attributes:
+      label: Expected compatibility impact
+      options:
+        - Backward-compatible addition (minor)
+        - Breaking API, schema, or protocol change (major)
+        - Documentation or tooling only
+        - Unsure
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Links to RxDB protocol docs, Hot Chocolate features, or security/formal-verification considerations.
+    validations:
+      required: false

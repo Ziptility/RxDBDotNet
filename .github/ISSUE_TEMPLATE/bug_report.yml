@@ -1,0 +1,74 @@
+name: Bug report
+description: Report a bug in RxDBDotNet, its GraphQL replication behavior, or the example stack
+title: "fix: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! If you believe you have found a security vulnerability, please **do not** open a public issue—report it privately via [GitHub Security Advisories](https://github.com/Ziptility/RxDBDotNet/security/advisories/new).
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Bug description
+      description: A clear and concise description of the bug and what you expected to happen instead.
+      placeholder: Describe the observed behavior and the expected behavior...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected area
+      options:
+        - Pull query / checkpoint pagination
+        - Push mutation / conflict handling
+        - Subscriptions / WebSocket auth
+        - Authorization / security policies
+        - Schema generation / GraphQL scalars
+        - Example application (LiveDocs.GraphQLApi / livedocs-client)
+        - Documentation / formal verification
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: rxdbdotnet-version
+    attributes:
+      label: RxDBDotNet version
+      description: NuGet package version or Git commit SHA
+      placeholder: e.g. 2.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Runtime & dependencies
+      description: .NET SDK/runtime version, HotChocolate version, database/subscription backplane, and RxDB client version (if applicable)
+      placeholder: e.g. .NET 8.0.x, HotChocolate 13.9.21, SQL Server 2022, Redis 7, RxDB 17.x
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal GraphQL queries/mutations, server configuration, or test snippet to reproduce the issue.
+      placeholder: |
+        1. Configure AddReplication() / AddReplicatedDocument<...>() with...
+        2. Send GraphQL request...
+        3. Observe error or unexpected payload...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs, GraphQL responses, or stack traces
+      description: Paste any sanitized logs or GraphQL responses (remove secrets and tokens).
+      render: text
+    validations:
+      required: false

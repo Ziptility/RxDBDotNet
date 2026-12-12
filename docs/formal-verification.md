@@ -1,0 +1,85 @@
+# Formal Verification & Property Testing
+
+Replication protocols fail in subtle interleavings: concurrent pushes racing on the same document, mixed-operation authorization batches, MVCC snapshot-isolation commits, and sub-millisecond checkpoint boundaries. RxDBDotNet combines **exhaustive TLA+/TLC model checking** with **deterministic `CsCheck` property-based tests** and **real SQL Server + Redis integration tests**.
+
+## TLA+ Protocol Specification
+
+The executable formal specification lives in [`formal/replication-protocol/RxDBReplicationProtocol.tla`](../formal/replication-protocol/RxDBReplicationProtocol.tla) (see [`formal/replication-protocol/README.md`](../formal/replication-protocol/README.md) for the full operator-level breakdown).
+
+### Modeled System & Caller Profiles
+
+`RxDBReplicationProtocol.tla` models a committed server store, a monotonic server clock, in-flight `MutationResolver` push transactions, checkpoint-iterating pulls (`PageSize = 1` to stress every tie boundary), and FIFO topic-filtered subscription streams across five concurrent caller profiles:
+
+| Caller | Permissions | Subscription Scope | Protocol Role |
+| :--- | :--- | :--- | :--- |
+| `unauth` | `{}` | `{}` (denied) | Probes an unauthorized conflict-triggering push (`AssumedMasterState = null` against existing doc `1`); statically excluded from pull and subscribe |
+| `reader` | `{"Read"}` | `{"t1"}` | Paginates from the initial zero checkpoint with `PageSize = 1` across exact `UpdatedAt` ties and consumes topic `"t1"` stream events |
+| `creator` | `{"Read", "Create"}` | `{}` | Submits a mixed-operation batch `[Create(3), SoftDelete(1)]` to verify batch write authorization atomicity |
+| `writerA` | `{"Read", "Create", "Update", "Delete"}` | `{"t2"}` | Pushes a multi-row batch `[Create(3), Update(1)]` creating a dynamic timestamp tie, retries conflicts, pulls to convergence, and consumes topic `"t2"` events |
+| `writerB` | `{"Read", "Create", "Update", "Delete"}` | `{}` | Nondeterministically targets doc `1` (same-document conflict/concurrency race) or doc `2` on topic `"t2"` (disjoint concurrent commit and topic filtering) |
+
+### Verified Safe Configuration (`Protocol.cfg`)
+
+[`formal/replication-protocol/Protocol.cfg`](../formal/replication-protocol/Protocol.cfg) configures all five behavioral parameters to their safe `v2.0.0` settings (`EnforceReadBeforeCategorize = TRUE`, `EnforceUpfrontBatchAuth = TRUE`, `PersistenceMode = "OCC"`, `TimestampMode = "AtCommit"`, `CheckpointPrecision = "Full"`, `PageSize = 1`) with `CHECK_DEADLOCK TRUE` and exhaustively verifies:
+
+#### Safety Invariants
+
+| Invariant | Guarantee |
+| :--- | :--- |
+| `TypeOK` | All store documents, checkpoints, transactions, and subscription queues stay within well-typed domains. |
+| `NoUnauthorizedDisclosure` | Callers lacking `Operation.Read` never learn stored server documents through pull, push conflict payloads, or subscriptions; authorized subscribers only receive events matching their topic scope. |
+| `NoPartialBatchWrite` | Any push batch failing write authorization executes zero mutating `IDocumentService<TDocument>` calls (`stagedWrites = <<>>`). |
+| `NoLostCommittedUpdate` | Concurrent pushes never silently overwrite a committed version different from the version checked during categorization (`baseVer = prevVer`). |
+| `CheckpointMonotonicity` | Every non-empty `QueryResolver<TDocument>.PullDocumentsAsync` response strictly advances `(UpdatedAt, Id)`, and every empty response echoes the input checkpoint unchanged. |
+| `NoSkippedDocumentAcrossTies` | Paginated pulls across exact `UpdatedAt` tie groups spanning multiple pages deliver every committed document at or behind the client checkpoint without skipping. |
+
+#### Liveness Properties (Under Weak Fairness)
+
+| Property | Guarantee |
+| :--- | :--- |
+| `EventualPullTermination` | Checkpoint iteration over a quiescent store always terminates without infinite boundary re-delivery. |
+| `EventualClientConvergence` | Authorized writers retrying push conflicts finish their commits and every pulling client eventually converges to the authoritative server master state. |
+
+### Contract-Boundary Counterexamples (`Finding*.cfg`)
+
+Five companion configurations each relax **exactly one** parameter from `Protocol.cfg` to mechanically prove that TLC catches the exact corresponding protocol hazard and to clearly delineate library vs. host vs. client responsibilities:
+
+| Configuration | Relaxed Parameter | Expected TLC Violation | Exit Code | Responsibility & Mitigation |
+| :--- | :--- | :--- | :---: | :--- |
+| `FindingConflictLeak.cfg` | `EnforceReadBeforeCategorize = FALSE` | `NoUnauthorizedDisclosure` | `12` | **Enforced by `RxDBDotNet` (`MutationResolver<TDocument>`):** Authorizes `Operation.Read` before `CategorizeDocumentsAsync` / `GetDocumentByIdAsync`. |
+| `FindingPartialBatch.cfg` | `EnforceUpfrontBatchAuth = FALSE` | `NoPartialBatchWrite` | `12` | **Enforced by `RxDBDotNet` (`MutationResolver<TDocument>`):** Authorizes all required batch write operations (`Create`, `Update`, `Delete`) before invoking any mutating service method. |
+| `FindingTOCTOU.cfg` | `PersistenceMode = "UnprotectedTOCTOU"` | `NoLostCommittedUpdate` | `12` | **Host `IDocumentService<TDocument>` contract:** Protect writes with optimistic concurrency tokens (EF Core concurrency checks / SQL `rowversion`) or row-locked/serializable transactions. |
+| `FindingCommitOrder.cfg` | `TimestampMode = "BeforeCommit"` | `NoSkippedDocumentAcrossTies` | `12` | **Host `IDocumentService<TDocument>` contract:** Under MVCC / snapshot isolation, assign monotonic commit-order `UpdatedAt` timestamps at commit time (or serialize commits / use a commit-lag pull watermark). |
+| `FindingTruncatedCheckpoint.cfg` | `CheckpointPrecision = "TruncatedMs"` | `EventualPullTermination` (`ClientPull` cycle) | `13` | **`RxDBDotNet` scalar (`ReplicationCheckpointDateTime`) + Client contract:** Server emits 7-digit checkpoints; clients must echo `response.checkpoint` verbatim without millisecond truncation. |
+
+## Running TLC Locally
+
+Prerequisites:
+
+- **JDK 17 or later** (`java` on `PATH`)
+- `curl` and either `sha256sum` or `shasum`
+
+Run the script self-tests and full model-checking suite from the repository root:
+
+```bash
+python3 -B -m unittest scripts/test_check_tla.py
+./scripts/check_tla.sh
+```
+
+[`scripts/check_tla.sh`](../scripts/check_tla.sh) automatically downloads `tlaplus/tlaplus` `v1.7.4` `tla2tools.jar` to `${XDG_CACHE_HOME:-$HOME/.cache}/rxdbdotnet/tla2tools-v1.7.4.jar` (overridable via `TLA2TOOLS_CACHE`), verifies its pinned SHA-256 digest fail-closed, runs TLC deterministically (`-workers 1 -fp 0 -seed 1`) using a disposable temporary `-metadir` (leaving zero `states/` files behind), and verifies `Protocol.cfg` plus all five `Finding*.cfg` counterexamples.
+
+## Property-Based Testing (`CsCheck`)
+
+Alongside TLA+, [`tests/RxDBDotNet.Tests/ReplicationPropertyTests.cs`](../tests/RxDBDotNet.Tests/ReplicationPropertyTests.cs) runs deterministic seeded `CsCheck` property tests directly against the real Hot Chocolate execution pipeline and `RxDBDotNet` resolvers:
+
+1. **`CheckpointDateTimeType` lossless round-trip & fail-closed parsing**: Samples arbitrary `DateTimeOffset` values across years `1..9999`, leap days, sub-millisecond ticks, UTC and non-UTC offsets, arbitrary `DateTime` kinds, and malformed strings.
+2. **`QueryResolver<TDocument>` tie-tolerant pagination oracle**: Generates dense timestamp tie clusters, sub-millisecond same-millisecond clusters, empty stores, page sizes `1..8`, and GraphQL `where` filters, verifying exact-once delivery, strict `(UpdatedAt, Id)` order, strict checkpoint monotonicity, and bounded termination.
+3. **`MutationResolver<TDocument>` security & atomicity oracle**: Generates 8-bit stacked-policy permission masks across authenticated and unauthenticated principals, mixed create/update/soft-delete/conflict/null/empty batches, and both read-protected and write-only schemas—verifying zero disclosure on read denial, zero partial writes on mixed-batch write denial, whole-batch abort on conflicts, stacked-policy AND evaluation, non-null payload arrays, and server-side `UpdatedAt` stamping.
+
+Every `CsCheck` property pins a deterministic seed (`threads: 1`) and asserts reachability witnesses so edge-case generators cannot silently regress to vacuous passes. Run them quickly without Docker:
+
+```bash
+dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
+  --configuration Release \
+  --filter "FullyQualifiedName~ReplicationPropertyTests"
+```

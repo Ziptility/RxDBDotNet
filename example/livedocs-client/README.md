@@ -17,7 +17,7 @@ Welcome to the RxDBDotNet Example Client App! This local-first JavaScript applic
     - [Prerequisites](#prerequisites)
     - [Installation](#installation)
     - [Running the Application](#running-the-application)
-      - [Development/Debug Mode](#developmentdebug-mode)
+      - [Development Mode](#development-mode)
       - [Production Mode (Full Stack)](#production-mode-full-stack)
   - [Available Scripts](#available-scripts)
   - [Usage Guide](#usage-guide)
@@ -98,9 +98,9 @@ To run this example application, you'll need the following installed:
 
 Note: The frontend application requires a running backend API to function properly.
 
-#### Development/Debug Mode
+#### Development Mode
 
-To run and debug the application in development mode:
+To run the application in development mode:
 
 1. From the repository root, start SQL Server and Redis with Docker Compose:
 
@@ -114,27 +114,16 @@ To run and debug the application in development mode:
    dotnet run --project example/LiveDocs.GraphQLApi
    ```
 
-   This starts the GraphQL API at `http://localhost:5414/graphql`.
+   This starts the GraphQL API at `http://localhost:5414/graphql` (health check at `http://localhost:5414/health`).
 
-3. In a new terminal, navigate to the `example/livedocs-client` directory.
-
-4. Open the project in VS Code:
+3. In a new terminal, start the Next.js development server from `example/livedocs-client`:
 
    ```bash
-   code .
+   cd example/livedocs-client
+   npm run dev
    ```
 
-5. Set up debugging in VS Code:
-   a. Go to the "Run and Debug" view (Ctrl+Shift+D or Cmd+Shift+D).
-   b. Select "Next.js: debug full stack" from the dropdown.
-   c. Press F5 or click the green play button to start debugging.
-
-   This will launch the Next.js development server with debugging enabled, allowing you to:
-   - Set breakpoints in your code
-   - Inspect variables and state
-   - Use the VS Code debug console for logging and testing
-
-6. Once the development server starts, VS Code should automatically open your default browser to `http://localhost:3000`. If it doesn't, you can manually navigate to this URL.
+4. Open `http://localhost:3000` in your browser to use the frontend (the GraphQL API runs at `http://localhost:5414/graphql`).
 
 #### Production Mode (Full Stack)
 
@@ -175,10 +164,6 @@ In the project directory, you can run:
 - `npm run clean`: Removes the `.next` and `out` directories.
 - `npm run format`: Formats all supported files in the project using Prettier.
 - `npm run generate`: Generates TypeScript types from the GraphQL schema using GraphQL Code Generator.
-
-Additional scripts for development:
-
-- `npm run lint`: Runs ESLint to check for code quality issues (this script is implied by the presence of ESLint in devDependencies).
 
 These scripts help you develop, build, and maintain your Next.js application with RxDB and GraphQL integration.
 

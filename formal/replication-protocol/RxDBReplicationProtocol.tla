@@ -8,16 +8,15 @@
 (*       7-digit ReplicationCheckpointDateTime vs. millisecond-truncated   *)
 (*       client-derived resume keys.                                       *)
 (*   - MutationResolver<TDocument>.PushDocumentsAsync                      *)
-(*       Target v2.0.0 pipeline: AuthorizeRead -> CategorizeDocumentsAsync *)
-(*       -> AuthorizeBatchWrites -> ApplyChangesAsync -> SaveChangesAsync, *)
+(*       AuthorizeRead -> CategorizeDocumentsAsync ->                      *)
+(*       AuthorizeBatchWrites -> ApplyChangesAsync -> SaveChangesAsync,    *)
 (*       including multi-row mixed-operation batches (Create, Update,      *)
 (*       SoftDelete) and client conflict-retry convergence.                *)
 (*       Note: EnforceReadBeforeCategorize = TRUE and                      *)
-(*       EnforceUpfrontBatchAuth = TRUE are target v2.0.0 mitigations      *)
-(*       tracked for src/ (not yet enforced on main); MutationResolver     *)
-(*       also stamps UpdatedAt before SaveChangesAsync, so hosts must      *)
-(*       override UpdatedAt at commit time to satisfy                      *)
-(*       TimestampMode = "AtCommit".                                       *)
+(*       EnforceUpfrontBatchAuth = TRUE are enforced by MutationResolver   *)
+(*       in src/; MutationResolver still stamps UpdatedAt before           *)
+(*       SaveChangesAsync, so hosts must override UpdatedAt at commit time *)
+(*       (or serialize commits) to satisfy TimestampMode = "AtCommit".     *)
 (*   - SubscriptionResolver<TDocument>.DocumentChangedStream               *)
 (*       Authorized, non-mutating, FIFO topic filtering. PushCommit models *)
 (*       per-document filtering over a batch; default SubscriptionResolver *)
@@ -27,7 +26,7 @@
 (*       Optimistic concurrency control (OCC) vs. unprotected TOCTOU,      *)
 (*       and commit-order timestamp assignment vs. pre-commit stamping.    *)
 (*                                                                         *)
-(* Target v2.0.0 verified safe settings live in Protocol.cfg.              *)
+(* Verified safe settings live in Protocol.cfg.                            *)
 (* Documented contract-boundary counterexamples live in Finding*.cfg.      *)
 (***************************************************************************)
 
@@ -37,8 +36,8 @@ CONSTANTS
     DocIds,                       \* Finite set of positive integer document IDs (ordered like GUID strings)
     PageSize,                     \* Pull batch limit (forcing interior boundaries inside UpdatedAt ties)
     MaxClock,                     \* Upper bound on monotonic server timestamp ticks
-    EnforceReadBeforeCategorize,  \* Target v2.0.0 (pending in src/): TRUE authorizes Operation.Read before CategorizeDocumentsAsync
-    EnforceUpfrontBatchAuth,      \* Target v2.0.0 (pending in src/): TRUE authorizes all batch write ops before any IDocumentService write
+    EnforceReadBeforeCategorize,  \* TRUE (enforced by MutationResolver.PushDocumentsAsync): authorize Operation.Read before CategorizeDocumentsAsync
+    EnforceUpfrontBatchAuth,      \* TRUE (enforced by MutationResolver.AuthorizeBatchWritesAsync): authorize all batch write ops before any IDocumentService write
     PersistenceMode,              \* "OCC" | "UnprotectedTOCTOU"
     TimestampMode,                \* "AtCommit" (host commit-order override) | "BeforeCommit" (MutationResolver pre-commit stamping)
     CheckpointPrecision           \* "Full" (7-digit ReplicationCheckpointDateTime) | "TruncatedMs" (client-truncated resume key)
@@ -341,8 +340,8 @@ Init ==
 \* existing doc 1 (Pull and Subscribe exclude "unauth" statically via
 \* PullClients/Subscribers and "Read" \in ClientPerms, reflecting
 \* GraphQLBuilderExtensions.AddReadAuthorizationIfNecessary):
-\*   - EnforceReadBeforeCategorize = TRUE  -> target v2.0.0: denied upfront with zero disclosure.
-\*   - EnforceReadBeforeCategorize = FALSE -> current main: CategorizeDocumentsAsync returns stored doc 1.
+\*   - EnforceReadBeforeCategorize = TRUE  -> enforced in MutationResolver: denied upfront with zero disclosure.
+\*   - EnforceReadBeforeCategorize = FALSE -> relaxed boundary (FindingConflictLeak.cfg): CategorizeDocumentsAsync returns stored doc 1.
 UnauthSecurityProbe ==
     /\ ~unauthProbed
     /\ pushTx["unauth"].stage = "Idle"
@@ -409,7 +408,7 @@ ClientPull(c) ==
                    writeGoalDone, unauthProbed, creatorPushDone>>
 
 -----------------------------------------------------------------------------
-(* Actions: Push pipeline (target v2.0.0: AuthorizeRead -> Categorize -> Apply -> Commit) *)
+(* Actions: Push pipeline (AuthorizeRead -> Categorize -> Apply -> Commit) *)
 -----------------------------------------------------------------------------
 
 \* Categorize a batch of push rows against the current store snapshot.

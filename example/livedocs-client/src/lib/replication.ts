@@ -45,24 +45,23 @@ export const updateReplicationToken = async (
   replicationStates: LiveDocsReplicationStates | undefined,
   newToken: string
 ): Promise<void> => {
-  await handleAsyncError(async () => {
+  await handleAsyncError(() => {
     if (!replicationStates) {
       console.warn('Replication states are undefined, skipping token update');
-      return;
+      return Promise.resolve();
     }
 
     console.log('Updating replication token for all collections');
-    await Promise.all(
-      Object.entries(replicationStates).map(([name, state]: [string, LiveDocsReplicationState<Document>]) => {
-        if (typeof state.setHeaders === 'function') {
-          state.setHeaders({ Authorization: `Bearer ${newToken}` });
-          console.log(`Updated token for ${name} replication`);
-        } else {
-          console.warn(`Replication state for ${name} is not properly initialized or lacks setHeaders method`);
-        }
-      })
-    );
+    Object.entries(replicationStates).forEach(([name, state]: [string, LiveDocsReplicationState<Document>]) => {
+      if (typeof state.setHeaders === 'function') {
+        state.setHeaders({ Authorization: `Bearer ${newToken}` });
+        console.log(`Updated token for ${name} replication`);
+      } else {
+        console.warn(`Replication state for ${name} is not properly initialized or lacks setHeaders method`);
+      }
+    });
     console.log('Replication token update completed');
+    return Promise.resolve();
   }, 'updateReplicationToken');
 };
 
@@ -81,9 +80,8 @@ export const updateReplicationToken = async (
  * 4. Type Safety: The functions are now more type-safe, using TypeScript's strict mode.
  *    Always maintain strict typing to catch potential errors at compile-time.
  *
- * 5. Asynchronous Operations: The updateReplicationToken function uses Promise.all for
- *    concurrent execution. Be aware of potential race conditions when updating multiple
- *    replication states simultaneously.
+ * 5. Header Updates: The updateReplicationToken function updates each replication
+ *    state sequentially via setHeaders inside handleAsyncError.
  *
  * 6. Extensibility: The code is structured to easily add new collection types for replication.
  *    When adding a new collection, ensure to update the LiveDocsReplicationStates type and

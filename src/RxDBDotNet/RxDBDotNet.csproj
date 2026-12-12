@@ -4,7 +4,7 @@
         <Nullable>enable</Nullable>
         <Features>strict</Features>
         <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
-        <AnalysisLevel>latest</AnalysisLevel>
+        <AnalysisLevel>8.0</AnalysisLevel>
         <EnableNETAnalyzers>true</EnableNETAnalyzers>
         <GenerateDocumentationFile>True</GenerateDocumentationFile>
         <AnalysisMode>All</AnalysisMode>
@@ -19,6 +19,7 @@
         <NoWarn>$(NoWarn);CA1848;NU5104;RCS1181;RCS1154</NoWarn>
 
         <PackageId>RxDBDotNet</PackageId>
+        <Version>1.2.1</Version>
         <Authors>Ziptility;RxDBDotNet Contributors</Authors>
         <Company>RxDBDotNet Open Source Project</Company>
         <Copyright>© $([System.DateTime]::Now.Year) Ziptility and Contributors to the RxDBDotNet Project</Copyright>
@@ -26,20 +27,23 @@
         <PackageTags>rxdb;graphql;replication;offline-first;realtime;dotnet</PackageTags>
         <PackageReadmeFile>README.md</PackageReadmeFile>
         <PackageProjectUrl>https://github.com/Ziptility/RxDBDotNet</PackageProjectUrl>
-        <ServiceUrl>https://github.com/Ziptility/RxDBDotNet.git</ServiceUrl>
-        <ServiceType>git</ServiceType>
+        <RepositoryUrl>https://github.com/Ziptility/RxDBDotNet.git</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
         <PackageLicenseExpression>MIT</PackageLicenseExpression>
+        <ContinuousIntegrationBuild Condition="'$(CI)' == 'true' or '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+        <IncludeSymbols>true</IncludeSymbols>
+        <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+        <PublishRepositoryUrl>true</PublishRepositoryUrl>
+        <EmbedUntrackedSources>true</EmbedUntrackedSources>
     </PropertyGroup>
     <ItemGroup>
-        <PackageReference Include="HotChocolate.AspNetCore" Version="13.9.14" />
-        <PackageReference Include="HotChocolate.AspNetCore.Subscriptions" Version="10.5.5" />
-        <PackageReference Include="HotChocolate.Data" Version="13.9.14" />
-        <PackageReference Include="HotChocolate.Types" Version="13.9.14" />
-        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.10" />
-        <PackageReference Include="Microsoft.AspNetCore.Http" Version="2.1.34" />
-        <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.10" />
-        <PackageReference Include="Microsoft.EntityFrameworkCore.Analyzers" Version="8.0.10" />
-        <PackageReference Include="System.Text.Json" Version="8.0.5" />
+        <PackageReference Include="HotChocolate.AspNetCore" Version="13.9.21" />
+        <PackageReference Include="HotChocolate.Data" Version="13.9.21" />
+        <PackageReference Include="HotChocolate.Types" Version="13.9.21" />
+        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.34" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.34" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Analyzers" Version="8.0.34" />
+        <PackageReference Include="System.Text.Json" Version="8.0.6" />
     </ItemGroup>
 
     <ItemGroup>
@@ -48,20 +52,23 @@
 
     <!-- Analyzers-->
     <ItemGroup>
-        <PackageReference Include="Lindhart.Analyser.MissingAwaitWarning" Version="3.1.0-beta" />
-        <PackageReference Include="Meziantou.Analyzer" Version="2.0.173">
+        <PackageReference Include="Lindhart.Analyser.MissingAwaitWarning" Version="3.2.0">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="AsyncFixer" Version="1.6.0">
+        <PackageReference Include="Meziantou.Analyzer" Version="2.0.302">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="Roslynator.Analyzers" Version="4.12.8">
+        <PackageReference Include="AsyncFixer" Version="2.1.0">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="Roslynator.CodeAnalysis.Analyzers" Version="4.12.8">
+        <PackageReference Include="Roslynator.Analyzers" Version="4.16.1">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="Roslynator.CodeAnalysis.Analyzers" Version="4.16.1">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>

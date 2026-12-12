@@ -1,0 +1,7 @@
+<Project>
+    <PropertyGroup>
+        <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+        <RestoreLockedMode Condition="'$(ContinuousIntegrationBuild)' == 'true'">true</RestoreLockedMode>
+        <DefaultItemExcludes>$(DefaultItemExcludes);**/packages.lock.json;**/packages.*.lock.json</DefaultItemExcludes>
+    </PropertyGroup>
+</Project>

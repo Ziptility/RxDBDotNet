@@ -1,0 +1,28 @@
+# Repository-local validation configuration for Ziptility/RxDBDotNet.
+#
+# no-mistakes reads commands.*, verify.*, pr.{template,appendix}, and
+# review.path_instructions only from the trusted default branch (origin/main).
+
+commands:
+  lint: |
+    set -eu
+    if ! command -v dotnet >/dev/null 2>&1 && [ -x "$HOME/.dotnet/dotnet" ]; then
+      PATH="$HOME/.dotnet:$PATH"
+      export PATH
+    fi
+    python3 -B -m unittest scripts/test_check_nuget_lockfiles.py
+    python3 -B scripts/check-nuget-lockfiles.py
+    python3 -B -m unittest scripts/test_check_tracked_secrets.py
+    python3 -B scripts/check-tracked-secrets.py
+    dotnet restore --locked-mode
+    dotnet build --configuration Release --no-restore
+    if git diff --quiet --ignore-cr-at-eol -- tests/RxDBDotNet.Tests/Model/GraphQLTestModel.cs; then
+      git checkout -- tests/RxDBDotNet.Tests/Model/GraphQLTestModel.cs
+    fi
+
+verify:
+  tests_as_evidence:
+    policy: allow
+
+pr:
+  appendix: minimal

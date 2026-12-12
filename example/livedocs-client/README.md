@@ -1,4 +1,5 @@
 <!-- example/livedocs-client/README.md -->
+
 # RxDBDotNet Example Client App
 
 ## Introduction
@@ -64,16 +65,14 @@ This section provides instructions for setting up and running the RxDBDotNet Exa
 
 To run this example application, you'll need the following installed:
 
-- Node.js (v14 or later)
-- npm (v6 or later)
-- .NET 8.0 or later
-- .NET Aspire workload
-- Docker Desktop (latest stable version)
+- Node.js (v22 LTS or later)
+- npm
+- .NET 8.0 SDK
+- Docker (or compatible container runtime with Docker Compose)
 
 > Note:
 >
-> - Docker Desktop is required to run the Redis and SQL Server instances used by the backend API.
-> - The backend API requires .NET Aspire to be installed. For detailed instructions on installing .NET Aspire and its dependencies, please refer to the [official .NET Aspire setup documentation](https://learn.microsoft.com/en-us/dotnet/aspire/fundamentals/setup-tooling).
+> - Docker Compose (`example/docker-compose.yml`) runs the local SQL Server (`127.0.0.1:1146`) and Redis (`localhost:6380`) instances used by `example/LiveDocs.GraphQLApi`.
 
 ### Installation
 
@@ -92,7 +91,7 @@ To run this example application, you'll need the following installed:
 3. Install dependencies:
 
    ```bash
-   npm install
+   npm ci
    ```
 
 ### Running the Application
@@ -103,25 +102,29 @@ Note: The frontend application requires a running backend API to function proper
 
 To run and debug the application in development mode:
 
-1. Start the backend API:
-    a. Navigate to the `example/LiveDocs.AppHost` directory.
-    b. Run the following command:
+1. From the repository root, start SQL Server and Redis with Docker Compose:
 
-    ```bash
-    dotnet run --launch-profile api-only
-    ```
+   ```bash
+   docker compose -f example/docker-compose.yml up -d
+   ```
 
-    This will start the backend API without launching the production build of the frontend.
+2. Start the backend API:
 
-2. In a new terminal, navigate to the `example/livedocs-client` directory.
+   ```bash
+   dotnet run --project example/LiveDocs.GraphQLApi
+   ```
 
-3. Open the project in VS Code:
+   This starts the GraphQL API at `http://localhost:5414/graphql`.
+
+3. In a new terminal, navigate to the `example/livedocs-client` directory.
+
+4. Open the project in VS Code:
 
    ```bash
    code .
    ```
 
-4. Set up debugging in VS Code:
+5. Set up debugging in VS Code:
    a. Go to the "Run and Debug" view (Ctrl+Shift+D or Cmd+Shift+D).
    b. Select "Next.js: debug full stack" from the dropdown.
    c. Press F5 or click the green play button to start debugging.
@@ -131,21 +134,33 @@ To run and debug the application in development mode:
    - Inspect variables and state
    - Use the VS Code debug console for logging and testing
 
-5. Once the development server starts, VS Code should automatically open your default browser to `http://localhost:3000`. If it doesn't, you can manually navigate to this URL.
+6. Once the development server starts, VS Code should automatically open your default browser to `http://localhost:3000`. If it doesn't, you can manually navigate to this URL.
 
 #### Production Mode (Full Stack)
 
-To run the full stack, including both the backend API and the production build of the frontend:
+To run the full stack with a production build of the frontend:
 
-1. Navigate to the `example/LiveDocs.AppHost` directory.
-2. Run the following command:
+1. Start SQL Server and Redis from the repository root:
 
    ```bash
-   dotnet run --launch-profile full-stack
+   docker compose -f example/docker-compose.yml up -d
    ```
 
-3. Open the .NET Aspire dashboard (typically at `http://localhost:15041`).
-4. Access the frontend at `http://localhost:3001` and the GraphQL API at `http://localhost:5414/graphql`.
+2. Start the GraphQL API:
+
+   ```bash
+   dotnet run --project example/LiveDocs.GraphQLApi --configuration Release
+   ```
+
+3. In a new terminal, build and start the frontend from `example/livedocs-client`:
+
+   ```bash
+   cd example/livedocs-client
+   npm run build
+   npm run start
+   ```
+
+4. Access the frontend at `http://localhost:3000` and the GraphQL API at `http://localhost:5414/graphql`.
 
 This mode is useful for testing the entire application in a production-like environment.
 
@@ -437,7 +452,7 @@ const initializeDatabase = async (): Promise<LiveDocsDatabase> => {
   try {
     const db = await createRxDatabase<LiveDocsCollections>({
       name: 'livedocsdb',
-      storage: getRxStorageDexie(),
+      storage: wrappedValidateAjvStorage({ storage: getRxStorageDexie() }),
       multiInstance: false,
       ignoreDuplicate: false,
       eventReduce: true,

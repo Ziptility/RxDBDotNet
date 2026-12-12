@@ -3,7 +3,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Docker.DotNet.Models;
-using Docker.DotNet;
 using LiveDocs.GraphQLApi.Infrastructure;
 using Testcontainers.MsSql;
 
@@ -30,8 +29,7 @@ public static class DbSetupUtil
                 const string saPassword = "Admin123!";
 
                 // Check if the container already exists
-                using var dockerClientConfiguration = new DockerClientConfiguration();
-                using var client = dockerClientConfiguration.CreateClient();
+                using var client = DockerSetupUtil.CreateDockerClient();
                 var existingContainers = await client.Containers.ListContainersAsync(new ContainersListParameters
                 {
                     All = true,
@@ -49,8 +47,7 @@ public static class DbSetupUtil
                 }
                 else
                 {
-                    var sqlServerDockerContainer = new MsSqlBuilder()
-                        .WithImage("mcr.microsoft.com/mssql/server:2022-latest")
+                    var sqlServerDockerContainer = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest")
                         .WithName(containerName)
                         .WithPassword(saPassword)
                         .WithPortBinding(1445, 1433)

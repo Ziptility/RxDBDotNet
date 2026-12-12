@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Optional Git ref to check out (defaults to triggering ref)'
+        required: false
+        type: string
+        default: ''
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  ContinuousIntegrationBuild: "true"
+
+jobs:
+  build-and-test-pr:
+    name: build-and-test-pr
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || '' }}
+          persist-credentials: false
+
+      - name: Test NuGet lockfile bijection guard
+        run: python3 -B -m unittest scripts/test_check_nuget_lockfiles.py
+
+      - name: Check NuGet lockfile bijection
+        run: python3 -B scripts/check-nuget-lockfiles.py
+
+      - name: Test tracked secret scanner
+        run: python3 -B -m unittest scripts/test_check_tracked_secrets.py
+
+      - name: Scan tracked files for secrets
+        run: python3 -B scripts/check-tracked-secrets.py
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.x'
+          cache: 'npm'
+          cache-dependency-path: 'example/livedocs-client/package-lock.json'
+
+      - name: Install dependencies and build example client
+        working-directory: example/livedocs-client
+        run: |
+          npm ci
+          npm run build
+
+      - name: Restore .NET dependencies (locked mode)
+        run: dotnet restore --locked-mode
+
+      - name: Build solution (Release)
+        run: dotnet build --configuration Release --no-restore
+
+      - name: Verify NuGet package and symbols pack
+        run: |
+          dotnet pack ./src/RxDBDotNet/RxDBDotNet.csproj \
+            --configuration Release \
+            --no-build \
+            --no-restore \
+            --output ./artifacts/nuget-check
+          rm -rf ./artifacts/nuget-check
+
+      - name: Run tests with coverage
+        run: >-
+          dotnet test ./tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj
+          --configuration Release
+          --no-build
+          --collect:"XPlat Code Coverage"
+          --settings coverlet.runsettings
+        timeout-minutes: 10
+
+      - name: Upload coverage to Codecov
+        if: >-
+          ${{
+            (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) ||
+            (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+          }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        continue-on-error: true
+        with:
+          files: ./tests/RxDBDotNet.Tests/TestResults/*/coverage.info
+          fail_ci_if_error: false
+          handle_no_reports_found: true
+          token: ${{ secrets.CODECOV_TOKEN }}

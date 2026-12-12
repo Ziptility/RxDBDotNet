@@ -2,7 +2,7 @@
 import { useState, useEffect } from 'react';
 import { Subscription } from 'rxjs';
 import { getDatabase } from '@/lib/database';
-import type { LiveDocsDatabase, Document } from '@/types';
+import type { LiveDocsCollections, Document } from '@/types';
 import type { RxCollection, RxDocument, MangoQuerySelector, MangoQuerySortPart } from 'rxdb';
 interface UseDocumentsResult<T extends Document> {
   documents: T[];
@@ -12,7 +12,7 @@ interface UseDocumentsResult<T extends Document> {
   deleteDocument: (id: string) => Promise<void>;
 }
 
-export function useDocuments<T extends Document>(collectionName: keyof LiveDocsDatabase): UseDocumentsResult<T> {
+export function useDocuments<T extends Document>(collectionName: keyof LiveDocsCollections): UseDocumentsResult<T> {
   const [documents, setDocuments] = useState<T[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<Error | null>(null);
@@ -24,7 +24,7 @@ export function useDocuments<T extends Document>(collectionName: keyof LiveDocsD
     const setupSubscription = async (): Promise<void> => {
       try {
         const db = await getDatabase();
-        collection = db[collectionName] as RxCollection<T>;
+        collection = db[collectionName] as unknown as RxCollection<T>;
         const selector: MangoQuerySelector<T> = {};
 
         (selector as MangoQuerySelector<Document>)['isDeleted'] = { $ne: true };
@@ -65,13 +65,13 @@ export function useDocuments<T extends Document>(collectionName: keyof LiveDocsD
 
   const upsertDocument = async (doc: T): Promise<void> => {
     const db = await getDatabase();
-    const collection = db[collectionName] as RxCollection<T>;
+    const collection = db[collectionName] as unknown as RxCollection<T>;
     await collection.upsert(doc);
   };
 
   const deleteDocument = async (id: string): Promise<void> => {
     const db = await getDatabase();
-    const collection = db[collectionName] as RxCollection<T>;
+    const collection = db[collectionName] as unknown as RxCollection<T>;
     const docToUpdate = await collection.findOne(id).exec();
     if (docToUpdate) {
       await docToUpdate.remove();

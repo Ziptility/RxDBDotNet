@@ -5,7 +5,7 @@
         <Nullable>enable</Nullable>
         <Features>strict</Features>
         <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
-        <AnalysisLevel>latest</AnalysisLevel>
+        <AnalysisLevel>8.0</AnalysisLevel>
         <EnableNETAnalyzers>true</EnableNETAnalyzers>
         <GenerateDocumentationFile>True</GenerateDocumentationFile>
         <AnalysisMode>All</AnalysisMode>
@@ -22,37 +22,37 @@
 
     <ItemGroup>
         <ProjectReference Include="..\..\src\RxDBDotNet\RxDBDotNet.csproj" />
-        <ProjectReference Include="..\LiveDocs.ServiceDefaults\LiveDocs.ServiceDefaults.csproj" />
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Aspire.Microsoft.EntityFrameworkCore.SqlServer" Version="8.2.1" />
-        <PackageReference Include="Aspire.StackExchange.Redis" Version="8.2.1" />
-        <PackageReference Include="Azure.Identity" Version="1.13.0" />
-        <PackageReference Include="HotChocolate.AspNetCore.Authorization" Version="13.9.14" />
-        <PackageReference Include="HotChocolate.Subscriptions.Redis" Version="13.9.14" />
-        <PackageReference Include="HotChocolate.Types.Scalars" Version="13.9.14" />
-        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.10" />
-        <PackageReference Include="RT.Comb" Version="4.0.1" />
-        <PackageReference Include="System.Formats.Asn1" Version="8.0.1" />
+        <PackageReference Include="HotChocolate.AspNetCore.Authorization" Version="13.9.21" />
+        <PackageReference Include="HotChocolate.Subscriptions.Redis" Version="13.9.21" />
+        <PackageReference Include="HotChocolate.Types.Scalars" Version="13.9.21" />
+        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.34" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="8.0.34" />
+        <PackageReference Include="RT.Comb" Version="4.1.0" />
+        <PackageReference Include="StackExchange.Redis" Version="2.13.17" />
     </ItemGroup>
 
     <!-- Analyzers-->
     <ItemGroup>
-        <PackageReference Include="Lindhart.Analyser.MissingAwaitWarning" Version="3.1.0-beta" />
-        <PackageReference Include="Meziantou.Analyzer" Version="2.0.173">
+        <PackageReference Include="Lindhart.Analyser.MissingAwaitWarning" Version="3.2.0">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="AsyncFixer" Version="1.6.0">
+        <PackageReference Include="Meziantou.Analyzer" Version="2.0.302">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="Roslynator.Analyzers" Version="4.12.8">
+        <PackageReference Include="AsyncFixer" Version="2.1.0">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="Roslynator.CodeAnalysis.Analyzers" Version="4.12.8">
+        <PackageReference Include="Roslynator.Analyzers" Version="4.16.1">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="Roslynator.CodeAnalysis.Analyzers" Version="4.16.1">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>

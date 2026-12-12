@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-12
+
 ### Breaking Changes
 
 - **Custom subscription resolver extensibility (`IResolverContext`):** `SubscriptionResolver<TDocument>` is now non-sealed and `DocumentChangedStream` is `virtual` with a new `IResolverContext context` parameter (`DocumentChangedStream(ITopicEventReceiver, List<string>?, IResolverContext, CancellationToken)`). Added `AddReplicatedDocument<TDocument, TSubscriptionResolver>()` for per-connection tenant isolation, claims checks, and custom filtering/projection.
@@ -28,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Migrated `example/LiveDocs.GraphQLApi` entities and document services onto `RxDBDotNet.SqlServer` with `[Timestamp] byte[] RowVersion` concurrency tokens, `READ_COMMITTED_SNAPSHOT ON` initialization, and full 7-digit `UpdatedAt` preservation for checkpoints.
-- Updated .NET (`HotChocolate` `13.9.21`, `Microsoft.AspNetCore.Authentication.JwtBearer` `8.0.34`, `Microsoft.EntityFrameworkCore` `8.0.34`, `StackExchange.Redis` `2.13.23`, analyzers, test packages) and `example/livedocs-client` dependencies (Next.js `15.x`, RxDB `17.x`, Node `22.x`).
+- Updated .NET (`HotChocolate` `13.9.21`, `Microsoft.AspNetCore.Authentication.JwtBearer` `8.0.34`, `Microsoft.EntityFrameworkCore` `8.0.34`, `StackExchange.Redis` `3.5.0`, analyzers, test packages) and `example/livedocs-client` dependencies (Next.js `15.x`, RxDB `17.x`, Node `22.x`).
 - Refreshed `CONTRIBUTING.md`, `SECURITY.md`, and `CODE_OF_CONDUCT.md` (Contributor Covenant v2.1).
 - Trimmed legacy ReSharper rules from `.editorconfig` while preserving all standard EditorConfig and Roslyn analyzer rules.
 
@@ -103,7 +105,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial stable release of `RxDBDotNet` implementing pull queries, push mutations with conflict detection, subscription streams, Hot Chocolate filtering, and ASP.NET Core authorization policies.
 
-[Unreleased]: https://github.com/Ziptility/RxDBDotNet/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/Ziptility/RxDBDotNet/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Ziptility/RxDBDotNet/compare/v1.2.1...v2.0.0
 [1.2.1]: https://github.com/Ziptility/RxDBDotNet/compare/v1.1.5...v1.2.1
 [1.1.5]: https://github.com/Ziptility/RxDBDotNet/compare/v1.1.3...v1.1.5
 [1.1.3]: https://github.com/Ziptility/RxDBDotNet/compare/v1.1.2...v1.1.3

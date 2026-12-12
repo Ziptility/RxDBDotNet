@@ -34,6 +34,7 @@ public sealed class CustomSubscriptionResolverTests
             .AddReplication()
             .AddReplicatedDocument<DefaultStreamDoc>()
             .AddInMemorySubscriptions();
+        var readiness = ReadinessSignalingTopicEventReceiver.Decorate(services, expectedSubscribers: 1);
 
         await using var provider = services.BuildServiceProvider();
         var executor = await provider.GetRequestExecutorAsync();
@@ -71,6 +72,7 @@ public sealed class CustomSubscriptionResolverTests
         await using var enumerator = stream.ReadResultsAsync().GetAsyncEnumerator(cts.Token);
         var nextTask = enumerator.MoveNextAsync().AsTask();
 
+        await readiness.WaitAllSubscribedAsync(cts.Token);
         await publisher.PublishDocumentChangedEventAsync(doc, cts.Token);
 
         // Assert
@@ -97,6 +99,7 @@ public sealed class CustomSubscriptionResolverTests
             .AddReplication()
             .AddReplicatedDocument<TenantStreamDocument, TenantScopedSubscriptionResolver>()
             .AddInMemorySubscriptions();
+        var readiness = ReadinessSignalingTopicEventReceiver.Decorate(services, expectedSubscribers: 1);
 
         await using var provider = services.BuildServiceProvider();
         var executor = await provider.GetRequestExecutorAsync();
@@ -152,6 +155,7 @@ public sealed class CustomSubscriptionResolverTests
         await using var enumerator = stream.ReadResultsAsync().GetAsyncEnumerator(cts.Token);
         var nextTask = enumerator.MoveNextAsync().AsTask();
 
+        await readiness.WaitAllSubscribedAsync(cts.Token);
         await publisher.PublishDocumentChangedEventAsync(blockedDoc, cts.Token);
         await publisher.PublishDocumentChangedEventAsync(allowedDoc, cts.Token);
 
@@ -185,6 +189,7 @@ public sealed class CustomSubscriptionResolverTests
             .AddReplicatedDocument<DefaultStreamDoc>()
             .AddReplicatedDocument<TenantStreamDocument, TenantScopedSubscriptionResolver>()
             .AddInMemorySubscriptions();
+        var readiness = ReadinessSignalingTopicEventReceiver.Decorate(services, expectedSubscribers: 1);
 
         await using var provider = services.BuildServiceProvider();
         var executor = await provider.GetRequestExecutorAsync();
@@ -199,6 +204,7 @@ public sealed class CustomSubscriptionResolverTests
         await using var enumerator = defaultStream.ReadResultsAsync().GetAsyncEnumerator(cts.Token);
         var nextTask = enumerator.MoveNextAsync().AsTask();
 
+        await readiness.WaitAllSubscribedAsync(cts.Token);
         await publisher.PublishDocumentChangedEventAsync(
             new DefaultStreamDoc
             {

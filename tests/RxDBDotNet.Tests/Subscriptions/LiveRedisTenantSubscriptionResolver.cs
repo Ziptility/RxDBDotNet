@@ -5,7 +5,6 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using HotChocolate;
-using HotChocolate.Execution;
 using HotChocolate.Resolvers;
 using HotChocolate.Subscriptions;
 using Microsoft.Extensions.DependencyInjection;
@@ -51,31 +50,6 @@ public sealed class LiveRedisTenantSubscriptionResolver : SubscriptionResolver<T
                     Checkpoint = bulk.Checkpoint,
                 };
             }
-        }
-    }
-
-    private sealed class ReadinessSignalingTopicEventReceiver(
-        ITopicEventReceiver inner,
-        SubscriptionReadinessTracker readiness) : ITopicEventReceiver
-    {
-        public async ValueTask<ISourceStream<TMessage>> SubscribeAsync<TMessage>(
-            string topicName,
-            CancellationToken cancellationToken = default)
-        {
-            var stream = await inner.SubscribeAsync<TMessage>(topicName, cancellationToken);
-            readiness.SignalSubscribed();
-            return stream;
-        }
-
-        public async ValueTask<ISourceStream<TMessage>> SubscribeAsync<TMessage>(
-            string topicName,
-            int? bufferCapacity,
-            TopicBufferFullMode? bufferFullMode,
-            CancellationToken cancellationToken = default)
-        {
-            var stream = await inner.SubscribeAsync<TMessage>(topicName, bufferCapacity, bufferFullMode, cancellationToken);
-            readiness.SignalSubscribed();
-            return stream;
         }
     }
 }

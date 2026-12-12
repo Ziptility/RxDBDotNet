@@ -34,6 +34,18 @@ updates:
       - dependency-name: "Microsoft.Extensions.*"
         update-types:
           - "version-update:semver-major"
+      # Pinned to 8.x for net8.0 compatibility (tracked with v3.0.0 upgrades in #124).
+      - dependency-name: "System.Text.Json"
+        update-types:
+          - "version-update:semver-major"
+      # FluentAssertions 8.x switched from Apache-2.0 to a commercial Xceed license; stay on Apache-2.0 7.x.
+      - dependency-name: "FluentAssertions"
+        update-types:
+          - "version-update:semver-major"
+      # CsCheck 5.x dropped net8.0 support (targets net10.0/net11.0; tracked with v3.0.0 upgrades in #124).
+      - dependency-name: "CsCheck"
+        update-types:
+          - "version-update:semver-major"
       # 4.4.x breaks nullable annotations against Testcontainers 4.17.0; 4.5.0+ drops net8.0 and pulls vulnerable System.Text.Json 10.0.15.
       - dependency-name: "Docker.DotNet.Enhanced"
         versions:
@@ -83,6 +95,21 @@ updates:
         update-types:
           - "version-update:semver-major"
       - dependency-name: "@types/react-dom"
+        update-types:
+          - "version-update:semver-major"
+      # eslint-config-next@15.x peer-requires eslint <= 9 and example client uses legacy .eslintrc.json (#124).
+      - dependency-name: "eslint"
+        update-types:
+          - "version-update:semver-major"
+      # TypeScript 7.x is incompatible with Next 15 / @typescript-eslint 8.x (#124).
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
+      # Pinned to MUI v6 for Next 15 / React 18 example app (#124).
+      - dependency-name: "@mui/material"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@mui/icons-material"
         update-types:
           - "version-update:semver-major"
       # 0.4.0 ships a broken extensionless ESM import in color_spec_2025.js that breaks Next.js build.

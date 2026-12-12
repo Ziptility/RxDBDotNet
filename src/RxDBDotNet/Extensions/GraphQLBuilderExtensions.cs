@@ -239,10 +239,7 @@ public static class GraphQLBuilderExtensions
         // RxDB protocol compliance: keep the push payload's document list a non-null array even when a mapped
         // field or authorization error occurs. Registered once per schema via TryAddTypeInterceptor.
         builder.ConfigureSchema(schemaBuilder =>
-        {
-            schemaBuilder.TryAddTypeInterceptor(new PushPayloadNonNullDataTypeInterceptor());
-            PushPayloadNonNullDataTypeInterceptor.RegisterDocumentType(schemaBuilder, graphQLTypeName);
-        });
+            schemaBuilder.TryAddTypeInterceptor<PushPayloadNonNullDataTypeInterceptor>());
 
         builder.AddTypeExtension(new ObjectTypeExtension(objectTypeDescriptor =>
         {
@@ -267,6 +264,7 @@ public static class GraphQLBuilderExtensions
                         authorizationHelper, cancellationToken);
                 });
 
+            PushPayloadNonNullDataTypeInterceptor.MarkPushMutationField(field);
             AddFieldErrorTypes(field, documentOptions);
         }));
 

@@ -2,9 +2,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
-using HotChocolate;
 using HotChocolate.Configuration;
+using HotChocolate.Language;
+using HotChocolate.Types;
+using HotChocolate.Types.Descriptors;
 using HotChocolate.Types.Descriptors.Definitions;
 
 namespace RxDBDotNet.Extensions;
@@ -17,8 +20,8 @@ namespace RxDBDotNet.Extensions;
 ///     <para>
 ///         The push field (<c>push{Document}</c>) declares its result as <c>[Document!]!</c> and its resolver
 ///         always returns a (possibly empty) list. However, HotChocolate's mutation conventions rewrite the
-///         field into a payload object (<c>Push{Document}Payload</c>) and, whenever a mapped field error is
-///         raised (e.g. <see cref="System.Security.Authentication.AuthenticationException" />,
+///         field into a payload object (for example <c>Push{Document}Payload</c>) and, whenever a mapped field
+///         error is raised (e.g. <see cref="System.Security.Authentication.AuthenticationException" />,
 ///         <see cref="UnauthorizedAccessException" />, or a configured custom error type), set the payload's
 ///         data field to <see langword="null" />. A <see langword="null" /> value violates the RxDB replication
 ///         protocol and can break protocol-compliant clients expecting a conflict array.
@@ -31,28 +34,51 @@ namespace RxDBDotNet.Extensions;
 ///         untouched.
 ///     </para>
 /// </remarks>
+[SuppressMessage(
+    "Performance",
+    "CA1812:Avoid uninstantiated internal classes",
+    Justification = "Instantiated by HotChocolate via TryAddTypeInterceptor<T>().")]
 internal sealed class PushPayloadNonNullDataTypeInterceptor : TypeInterceptor
 {
-    private const string PayloadPrefix = "Push";
-    private const string PayloadSuffix = "Payload";
-    private const string ErrorsFieldName = "errors";
-    private const string RegisteredPayloadsContextKey = "RxDBDotNet.PushPayloadNonNullDataTypeInterceptor.RegisteredPayloads";
+    private const string PushMutationFieldContextKey = "RxDBDotNet.PushPayloadNonNullDataTypeInterceptor.IsPushMutation";
 
-    internal static void RegisterDocumentType(ISchemaBuilder schemaBuilder, string graphQLTypeName)
+    private readonly List<(ObjectFieldDefinition Field, string DataFieldName)> _pushMutationFields = [];
+    private readonly Dictionary<string, string> _payloadDataFields = new(StringComparer.Ordinal);
+
+    internal static void MarkPushMutationField(IObjectFieldDescriptor field)
     {
-        ArgumentNullException.ThrowIfNull(schemaBuilder);
-        ArgumentException.ThrowIfNullOrWhiteSpace(graphQLTypeName);
+        ArgumentNullException.ThrowIfNull(field);
+        field.Extend().OnBeforeCreate(definition => definition.ContextData[PushMutationFieldContextKey] = true);
+    }
 
-        var payloadTypeName = PayloadPrefix + graphQLTypeName + PayloadSuffix;
-
-        if (!schemaBuilder.ContextData.TryGetValue(RegisteredPayloadsContextKey, out var existing)
-            || existing is not Dictionary<string, string> registeredPayloads)
+    public override void OnBeforeCompleteMutationField(
+        ITypeCompletionContext completionContext,
+        ObjectFieldDefinition mutationField)
+    {
+        if (!mutationField.ContextData.ContainsKey(PushMutationFieldContextKey)
+            || mutationField.Type is null
+            || !completionContext.TryGetType<IType>(mutationField.Type, out var fieldType))
         {
-            registeredPayloads = new Dictionary<string, string>(StringComparer.Ordinal);
-            schemaBuilder.ContextData[RegisteredPayloadsContextKey] = registeredPayloads;
+            return;
         }
 
-        registeredPayloads[payloadTypeName] = graphQLTypeName;
+        var documentTypeName = fieldType.NamedType().Name;
+        var dataFieldName = completionContext.DescriptorContext.Naming.FormatFieldName(documentTypeName);
+        _pushMutationFields.Add((mutationField, dataFieldName));
+    }
+
+    public override void OnBeforeCompleteTypes()
+    {
+        foreach (var (field, dataFieldName) in _pushMutationFields)
+        {
+            if (field.Type is SyntaxTypeReference syntaxTypeReference)
+            {
+                var payloadTypeName = syntaxTypeReference.Type.NamedType().Name.Value;
+                _payloadDataFields[payloadTypeName] = dataFieldName;
+            }
+        }
+
+        _pushMutationFields.Clear();
     }
 
     public override void OnBeforeCompleteType(ITypeCompletionContext completionContext, DefinitionBase definition)
@@ -62,19 +88,14 @@ internal sealed class PushPayloadNonNullDataTypeInterceptor : TypeInterceptor
             return;
         }
 
-        if (!completionContext.DescriptorContext.ContextData.TryGetValue(RegisteredPayloadsContextKey, out var existing)
-            || existing is not Dictionary<string, string> registeredPayloads)
-        {
-            return;
-        }
-
         var typeName = objectTypeDefinition.Name;
-        if (!registeredPayloads.TryGetValue(typeName, out var documentName))
+        if (!_payloadDataFields.TryGetValue(typeName, out var dataFieldName))
         {
             return;
         }
 
-        var dataField = FindDocumentListField(objectTypeDefinition, documentName);
+        var dataField = objectTypeDefinition.Fields.FirstOrDefault(
+            f => !f.IsIntrospectionField && string.Equals(f.Name, dataFieldName, StringComparison.Ordinal));
         if (dataField is null)
         {
             return;
@@ -93,26 +114,5 @@ internal sealed class PushPayloadNonNullDataTypeInterceptor : TypeInterceptor
                 },
                 isRepeatable: false,
                 key: $"RxDBDotNet.NonNullPushData.{typeName}"));
-    }
-
-    private static ObjectFieldDefinition? FindDocumentListField(
-        ObjectTypeDefinition objectTypeDefinition,
-        string documentName)
-    {
-        // Prefer exact lower-first camelCase match (e.g. Workspace -> workspace, LiveDoc -> liveDoc).
-        var camelCaseName = char.ToLowerInvariant(documentName[0]) + documentName[1..];
-        var exactMatch = objectTypeDefinition.Fields
-            .FirstOrDefault(f => string.Equals(f.Name, camelCaseName, StringComparison.Ordinal));
-
-        if (exactMatch is not null)
-        {
-            return exactMatch;
-        }
-
-        // Fall back to case-insensitive match (e.g. acronym names like URLItem -> urlItem) while never
-        // matching the mutation convention's errors field.
-        return objectTypeDefinition.Fields
-            .FirstOrDefault(f => !string.Equals(f.Name, ErrorsFieldName, StringComparison.Ordinal)
-                                 && string.Equals(f.Name, documentName, StringComparison.OrdinalIgnoreCase));
     }
 }

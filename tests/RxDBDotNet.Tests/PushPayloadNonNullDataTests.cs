@@ -7,8 +7,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using HotChocolate;
+using HotChocolate.Configuration;
 using HotChocolate.Execution;
 using HotChocolate.Types;
+using HotChocolate.Types.Descriptors.Definitions;
 using Microsoft.Extensions.DependencyInjection;
 using RxDBDotNet.Documents;
 using RxDBDotNet.Extensions;
@@ -293,6 +295,254 @@ public sealed class PushPayloadNonNullDataTests
         payload.GetProperty("errors").GetArrayLength().Should().Be(1);
     }
 
+    [Fact]
+    public async Task AddReplicatedDocument_CalledMultipleTimes_ShouldAttachSingleNonNullMiddlewarePerPayloadField()
+    {
+        // Arrange
+        var observer = new PayloadFieldMiddlewareObserver(["PushItemPayload", "PushNotePayload"]);
+        var services = new ServiceCollection();
+        services.AddSingleton<IDocumentService<PushTestItem>>(new InMemoryItemDocumentService());
+        services.AddSingleton<IDocumentService<PushTestNote>>(new InMemoryNoteDocumentService());
+        services.AddGraphQLServer()
+            .AddMutationConventions()
+            .AddReplication()
+            .AddReplicatedDocument<PushTestItem>()
+            .AddReplicatedDocument<PushTestNote>()
+            .ConfigureSchema(schemaBuilder => schemaBuilder.TryAddTypeInterceptor(observer))
+            .AddInMemorySubscriptions();
+
+        // Act
+        _ = await services.BuildServiceProvider().GetRequestExecutorAsync();
+
+        // Assert
+        observer.RecordedCounts.Should().ContainKey("PushItemPayload.item").WhoseValue.Should().Be(1);
+        observer.RecordedCounts.Should().ContainKey("PushNotePayload.note").WhoseValue.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task PushMutation_WithCustomMutationConventionOptions_ShouldCoerceReplicatedPayloadAndPreserveUnrelatedPayload()
+    {
+        // Arrange
+        var existingId = Guid.NewGuid();
+        var existing = new PushTestItem
+        {
+            Id = existingId,
+            Title = "Existing item",
+            UpdatedAt = new DateTimeOffset(2026, 4, 1, 10, 0, 0, TimeSpan.Zero),
+            IsDeleted = false,
+            Topics = [],
+        };
+        var itemService = new InMemoryItemDocumentService([existing])
+        {
+            OnCreate = _ => throw new UnauthorizedAccessException("Custom convention write denied"),
+        };
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IDocumentService<PushTestItem>>(itemService);
+        services.AddGraphQLServer()
+            .AddMutationConventions(new MutationConventionOptions
+            {
+                PayloadTypeNamePattern = "{MutationName}Result",
+                PayloadErrorsFieldName = "mutationErrors",
+            })
+            .AddReplication()
+            .AddReplicatedDocument<PushTestItem>()
+            .AddTypeExtension(new ObjectTypeExtension(descriptor =>
+            {
+                descriptor.Name("Mutation")
+                    .Field("pushOrder")
+                    .UseMutationConvention()
+                    .Type<ObjectType<Order>>()
+                    .Argument("orderId", a => a.Type<NonNullType<StringType>>())
+                    .Error<InvalidOperationException>()
+                    .Resolve(context =>
+                    {
+                        var orderId = context.ArgumentValue<string>("orderId");
+                        throw new InvalidOperationException($"Order {orderId} failed");
+                    });
+            }))
+            .AddInMemorySubscriptions();
+
+        var executor = await services.BuildServiceProvider().GetRequestExecutorAsync();
+
+        // Act
+        using var errorJson = await ExecutePushItemWithCustomErrorsFieldAsync(executor, Guid.NewGuid(), "mutationErrors");
+        using var conflictJson = await ExecutePushItemWithCustomErrorsFieldAsync(executor, existingId, "mutationErrors");
+
+        const string orderMutation = """
+            mutation {
+              pushOrder(input: { orderId: "ord-1" }) {
+                __typename
+                order {
+                  id
+                }
+                mutationErrors {
+                  __typename
+                  ... on Error {
+                    message
+                  }
+                }
+              }
+            }
+            """;
+        var orderResult = await executor.ExecuteAsync(orderMutation);
+        using var orderJson = JsonDocument.Parse(orderResult.ToJson());
+
+        // Assert
+        var errorPayload = errorJson.RootElement.GetProperty("data").GetProperty("pushItem");
+        errorPayload.GetProperty("__typename").GetString().Should().Be("PushItemResult");
+        errorPayload.GetProperty("item").ValueKind.Should().Be(JsonValueKind.Array);
+        errorPayload.GetProperty("item").GetArrayLength().Should().Be(0);
+        errorPayload.GetProperty("mutationErrors").GetArrayLength().Should().Be(1);
+        errorPayload.GetProperty("mutationErrors")[0].GetProperty("__typename").GetString().Should().Be("UnauthorizedAccessError");
+
+        var conflictPayload = conflictJson.RootElement.GetProperty("data").GetProperty("pushItem");
+        conflictPayload.GetProperty("item").ValueKind.Should().Be(JsonValueKind.Array);
+        conflictPayload.GetProperty("item").GetArrayLength().Should().Be(1);
+        conflictPayload.GetProperty("item")[0].GetProperty("id").GetGuid().Should().Be(existingId);
+        conflictPayload.GetProperty("mutationErrors").ValueKind.Should().Be(JsonValueKind.Null);
+
+        orderJson.RootElement.TryGetProperty("errors", out _).Should().BeFalse(orderJson.RootElement.GetRawText());
+        var orderPayload = orderJson.RootElement.GetProperty("data").GetProperty("pushOrder");
+        orderPayload.GetProperty("__typename").GetString().Should().Be("PushOrderResult");
+        orderPayload.GetProperty("order").ValueKind.Should().Be(JsonValueKind.Null);
+        orderPayload.GetProperty("mutationErrors").GetArrayLength().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task PushMutation_WithCustomPrefixSuffixAndErrorsDocumentName_ShouldCoerceDataFieldEvenWhenConventionsAddedAfterDocument()
+    {
+        // Arrange
+        var errorsService = new InMemoryErrorsDocumentService
+        {
+            OnCreate = _ => throw new UnauthorizedAccessException("Errors document denied"),
+        };
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IDocumentService<PushErrorsDocument>>(errorsService);
+        services.AddGraphQLServer()
+            .AddReplication()
+            .AddReplicatedDocument<PushErrorsDocument>()
+            .AddMutationConventions(new MutationConventionOptions
+            {
+                PayloadTypeNamePattern = "Custom{MutationName}Response",
+                PayloadErrorsFieldName = "mutationErrors",
+            })
+            .AddInMemorySubscriptions();
+
+        var executor = await services.BuildServiceProvider().GetRequestExecutorAsync();
+
+        const string mutation = """
+            mutation PushErrors($input: PushErrorsInput!) {
+              pushErrors(input: $input) {
+                __typename
+                errors {
+                  id
+                }
+                mutationErrors {
+                  __typename
+                }
+              }
+            }
+            """;
+
+        var variables = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["input"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["errorsPushRow"] = new List<object?>
+                {
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["assumedMasterState"] = null,
+                        ["newDocumentState"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["id"] = Guid.NewGuid(),
+                            ["updatedAt"] = "2026-04-01T10:00:00.000Z",
+                            ["isDeleted"] = false,
+                            ["topics"] = Array.Empty<string>(),
+                        },
+                    },
+                },
+            },
+        };
+
+        var request = QueryRequestBuilder.New()
+            .SetQuery(mutation)
+            .SetVariableValues(variables)
+            .Create();
+
+        // Act
+        var result = await executor.ExecuteAsync(request);
+        using var json = JsonDocument.Parse(result.ToJson());
+
+        // Assert
+        json.RootElement.TryGetProperty("errors", out _).Should().BeFalse(json.RootElement.GetRawText());
+        var payload = json.RootElement.GetProperty("data").GetProperty("pushErrors");
+        payload.GetProperty("__typename").GetString().Should().Be("CustomPushErrorsResponse");
+        var documents = payload.GetProperty("errors");
+        documents.ValueKind.Should().Be(JsonValueKind.Array);
+        documents.GetArrayLength().Should().Be(0);
+        payload.GetProperty("mutationErrors").GetArrayLength().Should().Be(1);
+        payload.GetProperty("mutationErrors")[0].GetProperty("__typename").GetString().Should().Be("UnauthorizedAccessError");
+    }
+
+    private static async Task<JsonDocument> ExecutePushItemWithCustomErrorsFieldAsync(
+        IRequestExecutor executor,
+        Guid id,
+        string errorsFieldName)
+    {
+        var mutation = $$"""
+            mutation PushItem($input: PushItemInput!) {
+              pushItem(input: $input) {
+                __typename
+                item {
+                  id
+                  title
+                }
+                {{errorsFieldName}} {
+                  __typename
+                  ... on Error {
+                    message
+                  }
+                }
+              }
+            }
+            """;
+
+        var variables = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["input"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["itemPushRow"] = new List<object?>
+                {
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["assumedMasterState"] = null,
+                        ["newDocumentState"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["id"] = id,
+                            ["title"] = "Client title",
+                            ["updatedAt"] = "2026-04-01T10:00:00.000Z",
+                            ["isDeleted"] = false,
+                            ["topics"] = Array.Empty<string>(),
+                        },
+                    },
+                },
+            },
+        };
+
+        var request = QueryRequestBuilder.New()
+            .SetQuery(mutation)
+            .SetVariableValues(variables)
+            .Create();
+
+        var result = await executor.ExecuteAsync(request);
+        var json = JsonDocument.Parse(result.ToJson());
+        json.RootElement.TryGetProperty("errors", out _).Should().BeFalse(json.RootElement.GetRawText());
+        return json;
+    }
+
     private static async Task<IRequestExecutor> BuildExecutorAsync(InMemoryItemDocumentService service)
     {
         var services = new ServiceCollection();
@@ -449,6 +699,89 @@ public sealed class PushPayloadNonNullDataTests
         public required bool IsDeleted { get; set; }
 
         public List<string>? Topics { get; init; }
+    }
+
+    [GraphQLName("Errors")]
+    private sealed class PushErrorsDocument : IReplicatedDocument
+    {
+        public required Guid Id { get; init; }
+
+        public required DateTimeOffset UpdatedAt { get; set; }
+
+        public required bool IsDeleted { get; set; }
+
+        public List<string>? Topics { get; init; }
+    }
+
+    private sealed class PayloadFieldMiddlewareObserver : TypeInterceptor
+    {
+        private readonly HashSet<string> _targetPayloads;
+
+        public PayloadFieldMiddlewareObserver(IEnumerable<string> targetPayloads)
+        {
+            _targetPayloads = new HashSet<string>(targetPayloads, StringComparer.Ordinal);
+        }
+
+        public Dictionary<string, int> RecordedCounts { get; } = new(StringComparer.Ordinal);
+
+        public override void OnAfterCompleteType(ITypeCompletionContext completionContext, DefinitionBase definition)
+        {
+            if (definition is not ObjectTypeDefinition objectTypeDefinition
+                || !_targetPayloads.Contains(objectTypeDefinition.Name))
+            {
+                return;
+            }
+
+            foreach (var field in objectTypeDefinition.Fields)
+            {
+                if (!field.IsIntrospectionField)
+                {
+                    RecordedCounts[$"{objectTypeDefinition.Name}.{field.Name}"] = field.MiddlewareDefinitions.Count;
+                }
+            }
+        }
+    }
+
+    private sealed class InMemoryErrorsDocumentService : IDocumentService<PushErrorsDocument>
+    {
+        private readonly Dictionary<Guid, PushErrorsDocument> _documents = [];
+
+        public Action<PushErrorsDocument>? OnCreate { get; init; }
+
+        public IQueryable<PushErrorsDocument> GetQueryableDocuments() => _documents.Values.AsQueryable();
+
+        public Task<List<PushErrorsDocument>> ExecuteQueryAsync(IQueryable<PushErrorsDocument> query, CancellationToken cancellationToken) =>
+            Task.FromResult(query.ToList());
+
+        public Task<PushErrorsDocument?> GetDocumentByIdAsync(Guid id, CancellationToken cancellationToken) =>
+            Task.FromResult(_documents.GetValueOrDefault(id));
+
+        public Task<PushErrorsDocument> CreateDocumentAsync(PushErrorsDocument document, CancellationToken cancellationToken)
+        {
+            OnCreate?.Invoke(document);
+            _documents[document.Id] = document;
+            return Task.FromResult(document);
+        }
+
+        public Task<PushErrorsDocument> UpdateDocumentAsync(PushErrorsDocument document, CancellationToken cancellationToken)
+        {
+            _documents[document.Id] = document;
+            return Task.FromResult(document);
+        }
+
+        public Task<PushErrorsDocument> MarkAsDeletedAsync(PushErrorsDocument document, CancellationToken cancellationToken)
+        {
+            document.IsDeleted = true;
+            _documents[document.Id] = document;
+            return Task.FromResult(document);
+        }
+
+        public bool AreDocumentsEqual(PushErrorsDocument document1, PushErrorsDocument document2) =>
+            document1.Id == document2.Id
+            && document1.UpdatedAt == document2.UpdatedAt
+            && document1.IsDeleted == document2.IsDeleted;
+
+        public Task SaveChangesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class InMemoryUrlItemDocumentService : IDocumentService<PushUrlItem>

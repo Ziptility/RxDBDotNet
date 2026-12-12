@@ -137,5 +137,8 @@ jobs:
       - name: Lint TLA+ verification script
         run: shellcheck scripts/check_tla.sh
 
+      - name: Test TLA+ verification script
+        run: python3 -B -m unittest scripts/test_check_tla.py
+
       - name: Verify TLA+ replication protocol specification
         run: ./scripts/check_tla.sh

@@ -5,19 +5,29 @@
 (* Grounded in the RxDBDotNet resolver and security architecture:          *)
 (*   - QueryResolver<TDocument>.PullDocumentsAsync                         *)
 (*       (UpdatedAt, Id) checkpoint pagination, tie-breaking, and          *)
-(*       ReplicationCheckpointDateTime full-precision vs. truncated keys.  *)
+(*       target v2.0.0 7-digit ReplicationCheckpointDateTime vs.           *)
+(*       millisecond-truncated keys (src/ v1.2.1 currently uses            *)
+(*       HotChocolate DateTimeType).                                       *)
 (*   - MutationResolver<TDocument>.PushDocumentsAsync                      *)
-(*       AuthorizeRead -> CategorizeDocumentsAsync ->                      *)
-(*       AuthorizeBatchWrites -> ApplyChangesAsync -> SaveChangesAsync,    *)
+(*       Target v2.0.0 pipeline: AuthorizeRead -> CategorizeDocumentsAsync *)
+(*       -> AuthorizeBatchWrites -> ApplyChangesAsync -> SaveChangesAsync, *)
 (*       including multi-row mixed-operation batches (Create, Update,      *)
 (*       SoftDelete) and client conflict-retry convergence.                *)
+(*       Note: EnforceReadBeforeCategorize = TRUE and                      *)
+(*       EnforceUpfrontBatchAuth = TRUE are target v2.0.0 mitigations not  *)
+(*       yet implemented in src/ (v1.2.1); v1.2.1 also stamps UpdatedAt    *)
+(*       before SaveChangesAsync, so hosts must override UpdatedAt at      *)
+(*       commit time to satisfy TimestampMode = "AtCommit".                *)
 (*   - SubscriptionResolver<TDocument>.DocumentChangedStream               *)
-(*       Authorized, non-mutating, FIFO per-subscriber topic filtering.    *)
+(*       Authorized, non-mutating, FIFO topic filtering. PushCommit models *)
+(*       per-document filtering over a batch; src/ v1.2.1 filters whole    *)
+(*       DocumentPullBulk payloads via Exists(...) and relies on           *)
+(*       DefaultEventPublisher emitting single-document bulks.             *)
 (*   - IDocumentService<TDocument> persistence contract boundaries         *)
 (*       Optimistic concurrency control (OCC) vs. unprotected TOCTOU,      *)
 (*       and commit-order timestamp assignment vs. pre-commit stamping.    *)
 (*                                                                         *)
-(* Verified safe settings live in Protocol.cfg.                            *)
+(* Target v2.0.0 verified safe settings live in Protocol.cfg.              *)
 (* Documented contract-boundary counterexamples live in Finding*.cfg.      *)
 (***************************************************************************)
 
@@ -27,11 +37,11 @@ CONSTANTS
     DocIds,                       \* Finite set of positive integer document IDs (ordered like GUID strings)
     PageSize,                     \* Pull batch limit (forcing interior boundaries inside UpdatedAt ties)
     MaxClock,                     \* Upper bound on monotonic server timestamp ticks
-    EnforceReadBeforeCategorize,  \* TRUE: authorize Operation.Read before CategorizeDocumentsAsync
-    EnforceUpfrontBatchAuth,      \* TRUE: authorize all batch write ops before any IDocumentService write
+    EnforceReadBeforeCategorize,  \* Target v2.0.0 (not yet in src/ v1.2.1): TRUE authorizes Operation.Read before CategorizeDocumentsAsync
+    EnforceUpfrontBatchAuth,      \* Target v2.0.0 (not yet in src/ v1.2.1): TRUE authorizes all batch write ops before any IDocumentService write
     PersistenceMode,              \* "OCC" | "UnprotectedTOCTOU"
-    TimestampMode,                \* "AtCommit" | "BeforeCommit"
-    CheckpointPrecision           \* "Full" (7-digit ReplicationCheckpointDateTime) | "TruncatedMs"
+    TimestampMode,                \* "AtCommit" (host commit-order override) | "BeforeCommit" (v1.2.1 MutationResolver pre-commit stamping)
+    CheckpointPrecision           \* "Full" (target v2.0.0 7-digit ReplicationCheckpointDateTime, not yet in src/ v1.2.1) | "TruncatedMs"
 
 ASSUME
     /\ DocIds = {1, 2, 3}
@@ -66,7 +76,8 @@ ClientPerms(c) ==
       [] c = "writerA" -> {"Read", "Create", "Update", "Delete"}
       [] c = "writerB" -> {"Read", "Create", "Update", "Delete"}
 
-\* Per-subscriber topic/scope filter (SubscriptionResolver topic filtering)
+\* Per-subscriber topic/scope filter (modeled per document; v1.2.1 SubscriptionResolver filters
+\* whole DocumentPullBulk payloads via Exists(...) relying on DefaultEventPublisher single-doc bulks)
 ClientSubTopics(c) ==
     CASE c = "unauth"  -> {}
       [] c = "reader"  -> {"t1"}
@@ -202,7 +213,7 @@ VARIABLES
     subScopeViolations,       \* SUBSET (Clients \X DocIds \X Topics) out-of-scope subscription deliveries
     writerBTarget,            \* 1 (same-doc race + soft delete) or 2 (disjoint-doc commit race)
     writeGoalDone,            \* [WriterClients -> BOOLEAN] writer completed its committed push
-    unauthProbed,             \* BOOLEAN: unauthenticated Pull, Subscribe, and Push probes executed
+    unauthProbed,             \* BOOLEAN: unauthenticated Push conflict probe executed (Pull/Subscribe exclude unauth statically)
     creatorPushDone,          \* BOOLEAN: creator mixed-batch auth test executed
     checkpointMonotonicityOk  \* BOOLEAN: server PullDocumentsAsync monotonicity contract
 
@@ -320,14 +331,15 @@ Init ==
     /\ checkpointMonotonicityOk = TRUE
 
 -----------------------------------------------------------------------------
-(* Actions: Unauthenticated Pull, Subscribe, and Push conflict probes      *)
+(* Actions: Unauthenticated Push conflict probe                            *)
 -----------------------------------------------------------------------------
 
-\* Unauthenticated caller probes Pull (denied by AddReadAuthorizationIfNecessary),
-\* Subscribe (denied by AddReadAuthorizationIfNecessary), and Push with
-\* assumedMasterState = null against existing doc 1:
-\*   - EnforceReadBeforeCategorize = TRUE  -> denied upfront with zero disclosure.
-\*   - EnforceReadBeforeCategorize = FALSE -> CategorizeDocumentsAsync returns stored doc 1.
+\* Unauthenticated caller probes Push with assumedMasterState = null against
+\* existing doc 1 (Pull and Subscribe exclude "unauth" statically via
+\* PullClients/Subscribers and "Read" \in ClientPerms, reflecting
+\* GraphQLBuilderExtensions.AddReadAuthorizationIfNecessary):
+\*   - EnforceReadBeforeCategorize = TRUE  -> target v2.0.0: denied upfront with zero disclosure.
+\*   - EnforceReadBeforeCategorize = FALSE -> current v1.2.1: CategorizeDocumentsAsync returns stored doc 1.
 UnauthSecurityProbe ==
     /\ ~unauthProbed
     /\ pushTx["unauth"].stage = "Idle"
@@ -385,7 +397,7 @@ ClientPull(c) ==
                    writeGoalDone, unauthProbed, creatorPushDone>>
 
 -----------------------------------------------------------------------------
-(* Actions: Push pipeline (AuthorizeRead -> Categorize -> Apply -> Commit) *)
+(* Actions: Push pipeline (target v2.0.0: AuthorizeRead -> Categorize -> Apply -> Commit) *)
 -----------------------------------------------------------------------------
 
 \* Categorize a batch of push rows against the current store snapshot.
@@ -487,7 +499,7 @@ WriterPushStart(w) ==
                    checkpointMonotonicityOk>>
 
 \* Step 2 of Push: ApplyChangesAsync (authorize writes, stage IDocumentService mutations,
-\* and stamp UpdatedAt before commit if TimestampMode = "BeforeCommit").
+\* and stamp UpdatedAt before commit under TimestampMode = "BeforeCommit", matching v1.2.1).
 PushApply(c) ==
     /\ pushTx[c].stage = "Categorized"
     /\ LET tx        == pushTx[c]

@@ -104,3 +104,38 @@ jobs:
           fail_ci_if_error: false
           handle_no_reports_found: true
           token: ${{ secrets.CODECOV_TOKEN }}
+
+  verify-tla:
+    name: verify-tla
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    env:
+      TLA2TOOLS_CACHE: ${{ runner.temp }}/tla2tools-cache/tla2tools-v1.7.4.jar
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || '' }}
+          persist-credentials: false
+
+      - name: Setup Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Cache pinned tla2tools.jar
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tla2tools-cache/tla2tools-v1.7.4.jar
+          key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+
+      - name: Lint TLA+ verification script
+        run: shellcheck scripts/check_tla.sh
+
+      - name: Verify TLA+ replication protocol specification
+        run: ./scripts/check_tla.sh

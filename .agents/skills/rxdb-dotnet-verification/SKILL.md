@@ -59,7 +59,7 @@ fi
 dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
   --configuration Release \
   --no-build \
-  --filter "FullyQualifiedName~ReplicationPropertyTests|FullyQualifiedName~CheckpointDateTimeTypeTests|FullyQualifiedName~CheckpointPrecisionExecutionTests|FullyQualifiedName~CustomSubscriptionResolverTests|FullyQualifiedName~PushPayloadNonNullDataTests|FullyQualifiedName~DocumentExtensionsTests|FullyQualifiedName~AdditionalAuthorizationTests|FullyQualifiedName~AdditionalCoverageTests|FullyQualifiedName~SubscriptionAuthenticationSchemeTests|FullyQualifiedName~MutationConventionTests"
+  --filter "FullyQualifiedName~ReplicationPropertyTests|FullyQualifiedName~CheckpointDateTimeTypeTests|FullyQualifiedName~CheckpointPrecisionExecutionTests|FullyQualifiedName~CustomSubscriptionResolverTests|FullyQualifiedName~PushPayloadNonNullDataTests|FullyQualifiedName~DocumentExtensionsTests"
 ```
 
 ### Full Test Suite (SQL Server 2022 + Redis Containers)

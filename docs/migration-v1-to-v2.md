@@ -12,16 +12,16 @@
 
 ### 1. `SubscriptionResolver<TDocument>.DocumentChangedStream` Now Accepts `IResolverContext`
 
-- **What changed**: `SubscriptionResolver<TDocument>` is now a non-sealed base class with a `virtual` method whose signature adds `IResolverContext context`:
+- **What changed**: `SubscriptionResolver<TDocument>` was previously `public sealed` with an `internal` `DocumentChangedStream` method. In `v2.0.0`, it is a non-sealed base class with a `public virtual` `DocumentChangedStream` method whose signature adds `IResolverContext context`:
 
   ```csharp
-  // v1.x
-  public IAsyncEnumerable<DocumentPullBulk<TDocument>> DocumentChangedStream(
+  // v1.x (on public sealed class SubscriptionResolver<TDocument>)
+  internal IAsyncEnumerable<DocumentPullBulk<TDocument>> DocumentChangedStream(
       ITopicEventReceiver eventReceiver,
       List<string>? topics,
       CancellationToken cancellationToken)
 
-  // v2.0.0
+  // v2.0.0 (on public class SubscriptionResolver<TDocument>)
   public virtual IAsyncEnumerable<DocumentPullBulk<TDocument>> DocumentChangedStream(
       ITopicEventReceiver eventReceiver,
       List<string>? topics,
@@ -31,7 +31,7 @@
 
 - **Action required**:
   - If your application uses default `AddReplicatedDocument<TDocument>()` registrations without invoking `SubscriptionResolver<TDocument>` directly, **no code change is needed**.
-  - If tests or custom adapters call `DocumentChangedStream` directly, pass a non-null `IResolverContext`.
+  - If internal callers, tests (via `InternalsVisibleTo`), or reflection-based adapters invoke `DocumentChangedStream` directly, pass a non-null `IResolverContext`.
   - If you previously forked or wrapped subscription handling for per-connection tenant isolation, migrate to a `SubscriptionResolver<TDocument>` subclass registered via `AddReplicatedDocument<TDocument, TSubscriptionResolver>()` (see [Authentication and Subscriptions](authentication-and-subscriptions.md#custom-subscription-resolvers)).
 
 ### 2. New `ReplicationCheckpointDateTime` GraphQL Scalar
@@ -80,7 +80,7 @@ While upgrading to `v2.0.0`, review your custom `IDocumentService<TDocument>` im
 ## Upgrade Checklist
 
 - [ ] Upgrade `RxDBDotNet` NuGet package reference to `2.0.0`.
-- [ ] Update any custom `SubscriptionResolver<TDocument>` subclasses or direct calls for the `IResolverContext` parameter.
+- [ ] Update any internal, test, or reflection-based direct calls to `SubscriptionResolver<TDocument>.DocumentChangedStream` to pass `IResolverContext` (and migrate any forked subscription wrappers to a `SubscriptionResolver<TDocument>` subclass).
 - [ ] Audit `RequirePolicyToRead` and stacked `RequirePolicy*` rules so authorized writers satisfy all applicable policies.
 - [ ] Update client error handlers to inspect `payload.errors` rather than checking for a `null` conflict array.
 - [ ] Regenerate GraphQL client types, map `ReplicationCheckpointDateTime: 'string'`, and confirm clients echo `response.checkpoint` verbatim.

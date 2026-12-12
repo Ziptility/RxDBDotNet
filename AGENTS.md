@@ -94,7 +94,7 @@ Fast non-Docker unit and `CsCheck` property tests:
 
 ```bash
 dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj --configuration Release --no-build \
-  --filter "FullyQualifiedName~ReplicationPropertyTests|FullyQualifiedName~CheckpointDateTimeTypeTests|FullyQualifiedName~CheckpointPrecisionExecutionTests|FullyQualifiedName~CustomSubscriptionResolverTests|FullyQualifiedName~PushPayloadNonNullDataTests|FullyQualifiedName~DocumentExtensionsTests|FullyQualifiedName~AdditionalAuthorizationTests|FullyQualifiedName~AdditionalCoverageTests|FullyQualifiedName~SubscriptionAuthenticationSchemeTests|FullyQualifiedName~MutationConventionTests"
+  --filter "FullyQualifiedName~ReplicationPropertyTests|FullyQualifiedName~CheckpointDateTimeTypeTests|FullyQualifiedName~CheckpointPrecisionExecutionTests|FullyQualifiedName~CustomSubscriptionResolverTests|FullyQualifiedName~PushPayloadNonNullDataTests|FullyQualifiedName~DocumentExtensionsTests"
 ```
 
 Full test suite (requires a running Docker daemon for `[Collection("DockerSetup")]` SQL Server 2022 `rxdbdotnet_test_db` on `127.0.0.1:1445` and Redis `rxdbdotnet_test_redis` on `127.0.0.1:3333`; set `DOCKER_HOST` if using a non-default socket such as Colima):

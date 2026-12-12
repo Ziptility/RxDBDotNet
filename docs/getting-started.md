@@ -149,7 +149,7 @@ For a document whose GraphQL name is `Workspace`, RxDBDotNet generates:
   - Input field: `workspacePushRow: [WorkspaceInputPushRow]`
   - Payload fields: `workspace: [Workspace!]` (always serialized as a non-null array at runtime) and `errors: [PushWorkspaceError!]`
 - **Subscription**: `streamWorkspace(headers: WorkspaceInputHeaders, topics: [String!]): WorkspacePullBulk!`
-- **Checkpoint types**: `Checkpoint` and `WorkspaceInputCheckpoint` with `lastDocumentId: ID` and `updatedAt: ReplicationCheckpointDateTime`
+- **Checkpoint types**: output `Checkpoint` (`lastDocumentId: UUID`, `updatedAt: ReplicationCheckpointDateTime`) and input `WorkspaceInputCheckpoint` (`lastDocumentId: ID`, `updatedAt: ReplicationCheckpointDateTime`)
 
 ## 7. Running the Example Full-Stack App
 

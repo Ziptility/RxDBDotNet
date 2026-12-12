@@ -5,7 +5,7 @@
 [![NuGet Version](https://img.shields.io/nuget/v/RxDBDotNet.svg)](https://www.nuget.org/packages/RxDBDotNet/)
 [![NuGet Downloads](https://img.shields.io/nuget/dt/RxDBDotNet.svg)](https://www.nuget.org/packages/RxDBDotNet/)
 [![codecov](https://codecov.io/github/Ziptility/RxDBDotNet/graph/badge.svg?token=VvuBJEsIHT)](https://codecov.io/github/Ziptility/RxDBDotNet)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Ziptility/RxDBDotNet/blob/main/LICENSE)
 
 **RxDBDotNet** is a .NET 8 server library that implements the [RxDB GraphQL replication protocol](https://rxdb.info/replication-graphql.html) on top of [Hot Chocolate](https://chillicream.com/docs/hotchocolate/v13) `13.x`, enabling offline-first, real-time synchronization between RxDB clients and ASP.NET Core backends.
 
@@ -60,7 +60,7 @@ public class Workspace : IReplicatedDocument
 
 ### 2. Implement `IDocumentService<TDocument>`
 
-Implement `RxDBDotNet.Services.IDocumentService<TDocument>` for your persistence layer (see [example/LiveDocs.GraphQLApi/Services/DocumentService.cs](example/LiveDocs.GraphQLApi/Services/DocumentService.cs) for a complete EF Core implementation):
+Implement `RxDBDotNet.Services.IDocumentService<TDocument>` for your persistence layer (see [example/LiveDocs.GraphQLApi/Services/DocumentService.cs](https://github.com/Ziptility/RxDBDotNet/blob/main/example/LiveDocs.GraphQLApi/Services/DocumentService.cs) for a complete EF Core implementation):
 
 ```csharp
 using RxDBDotNet.Services;
@@ -114,7 +114,7 @@ app.MapGraphQL();
 app.Run();
 ```
 
-For full server setup, custom error types, and client integration details, see [docs/getting-started.md](docs/getting-started.md).
+For full server setup, custom error types, and client integration details, see [docs/getting-started.md](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/getting-started.md).
 
 ## Security & Authorization Highlights
 
@@ -124,31 +124,31 @@ For full server setup, custom error types, and client integration details, see [
 - **Non-null push conflict arrays**: Mapped errors (`AuthenticationError`, `UnauthorizedAccessError`, and custom `DocumentOptions<TDocument>.Errors`) always return `[]` for the push payload's document field instead of `null`.
 - **Host persistence responsibilities**: Production `IDocumentService<TDocument>` implementations must enforce optimistic concurrency control (or serialized transactions) and commit-order timestamps under MVCC databases.
 
-See [docs/security-model.md](docs/security-model.md) and [docs/authentication-and-subscriptions.md](docs/authentication-and-subscriptions.md) for the complete security and authentication specification.
+See [docs/security-model.md](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/security-model.md) and [docs/authentication-and-subscriptions.md](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/authentication-and-subscriptions.md) for the complete security and authentication specification.
 
 ## 7-Digit Checkpoint Precision
 
 `Checkpoint.UpdatedAt` and `{Document}InputCheckpoint.UpdatedAt` use the dedicated `ReplicationCheckpointDateTime` scalar (`CheckpointDateTimeType`), emitting seven fractional-second digits (`yyyy-MM-ddTHH:mm:ss.fffffffZ`) so sub-millisecond `.NET` `DateTimeOffset` and SQL Server `datetimeoffset(7)` values round-trip without truncation while retaining compatibility with legacy 3-digit inputs. Document `UpdatedAt` fields remain on Hot Chocolate's standard `DateTime` scalar.
 
-Clients should treat `response.checkpoint` as an opaque resume token and echo it verbatim rather than deriving checkpoints from document `updatedAt` fields or `Date.prototype.toISOString()`. See [docs/checkpoint-precision.md](docs/checkpoint-precision.md).
+Clients should treat `response.checkpoint` as an opaque resume token and echo it verbatim rather than deriving checkpoints from document `updatedAt` fields or `Date.prototype.toISOString()`. See [docs/checkpoint-precision.md](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/checkpoint-precision.md).
 
 ## Formal Verification & Property Testing
 
-RxDBDotNet pairs its test suite with an executable TLA+ protocol specification ([formal/replication-protocol/RxDBReplicationProtocol.tla](formal/replication-protocol/RxDBReplicationProtocol.tla)) verified by TLC via [`./scripts/check_tla.sh`](scripts/check_tla.sh):
+RxDBDotNet pairs its test suite with an executable TLA+ protocol specification ([formal/replication-protocol/RxDBReplicationProtocol.tla](https://github.com/Ziptility/RxDBDotNet/blob/main/formal/replication-protocol/RxDBReplicationProtocol.tla)) verified by TLC via [`./scripts/check_tla.sh`](https://github.com/Ziptility/RxDBDotNet/blob/main/scripts/check_tla.sh):
 
 - **`Protocol.cfg`** exhaustively verifies six safety invariants (`TypeOK`, `NoUnauthorizedDisclosure`, `NoPartialBatchWrite`, `NoLostCommittedUpdate`, `CheckpointMonotonicity`, `NoSkippedDocumentAcrossTies`) and two liveness properties (`EventualPullTermination`, `EventualClientConvergence`) with deadlock checking enabled.
 - **Five `Finding*.cfg` counterexamples** mechanically prove that relaxing read-before-push, upfront batch write authorization, host OCC, commit-order timestamps, or full checkpoint precision violates the corresponding protocol guarantee.
-- **Deterministic `CsCheck` property tests** ([tests/RxDBDotNet.Tests/ReplicationPropertyTests.cs](tests/RxDBDotNet.Tests/ReplicationPropertyTests.cs)) validate scalar serialization, tie-tolerant pull pagination, and push authorization/atomicity across randomized scenarios with anti-vacuity witnesses.
+- **Deterministic `CsCheck` property tests** ([tests/RxDBDotNet.Tests/ReplicationPropertyTests.cs](https://github.com/Ziptility/RxDBDotNet/blob/main/tests/RxDBDotNet.Tests/ReplicationPropertyTests.cs)) validate scalar serialization, tie-tolerant pull pagination, and push authorization/atomicity across randomized scenarios with anti-vacuity witnesses.
 
-See [docs/formal-verification.md](docs/formal-verification.md) for details and instructions on running TLC locally.
+See [docs/formal-verification.md](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/formal-verification.md) for details and instructions on running TLC locally.
 
 ## Full-Stack Example Application
 
 The `example/` directory provides a complete local-first stack using Docker Compose (no .NET Aspire dependency):
 
-- [example/docker-compose.yml](example/docker-compose.yml): SQL Server 2022 (`127.0.0.1:1146`) and Redis 7 (`localhost:6380`).
-- [example/LiveDocs.GraphQLApi](example/LiveDocs.GraphQLApi): .NET 8 GraphQL API using RxDBDotNet (`http://localhost:5414/graphql`, `/health`).
-- [example/livedocs-client](example/livedocs-client): Next.js + RxDB frontend (`http://localhost:3000`).
+- [example/docker-compose.yml](https://github.com/Ziptility/RxDBDotNet/blob/main/example/docker-compose.yml): SQL Server 2022 (`127.0.0.1:1146`) and Redis 7 (`localhost:6380`).
+- [example/LiveDocs.GraphQLApi](https://github.com/Ziptility/RxDBDotNet/tree/main/example/LiveDocs.GraphQLApi): .NET 8 GraphQL API using RxDBDotNet (`http://localhost:5414/graphql`, `/health`).
+- [example/livedocs-client](https://github.com/Ziptility/RxDBDotNet/tree/main/example/livedocs-client): Next.js + RxDB frontend (`http://localhost:3000`).
 
 Prerequisites: `.NET 8.0 SDK`, `Node.js 22+`, `npm`, and Docker (or a compatible container runtime with Compose).
 
@@ -165,22 +165,22 @@ npm ci
 npm run dev
 ```
 
-Override `ConnectionStrings__sqldata` or `ConnectionStrings__redis` if you customize local ports or `MSSQL_SA_PASSWORD`. For client query builders and replication wiring details, see [example/livedocs-client/README.md](example/livedocs-client/README.md).
+Override `ConnectionStrings__sqldata` or `ConnectionStrings__redis` if you customize local ports or `MSSQL_SA_PASSWORD`. For client query builders and replication wiring details, see [example/livedocs-client/README.md](https://github.com/Ziptility/RxDBDotNet/blob/main/example/livedocs-client/README.md).
 
 ## Documentation
 
-- [Getting Started](docs/getting-started.md) — Server setup, `IDocumentService<TDocument>`, generated schema, and custom errors.
-- [Authentication and Subscriptions](docs/authentication-and-subscriptions.md) — WebSocket JWT/OIDC multi-scheme auth, topic filtering, and custom `SubscriptionResolver<TDocument>` subclasses.
-- [Security Model](docs/security-model.md) — Policy enforcement guarantees, non-null error payloads, and host persistence contracts.
-- [Checkpoint Precision](docs/checkpoint-precision.md) — `ReplicationCheckpointDateTime` 7-digit precision, `(UpdatedAt, Id)` tie traversal, and client echo rules.
-- [Formal Verification](docs/formal-verification.md) — TLA+/TLC model checking, contract boundaries, and `CsCheck` property tests.
-- [Migrating from v1 to v2](docs/migration-v1-to-v2.md) — Breaking changes and upgrade checklist for `v2.0.0`.
+- [Getting Started](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/getting-started.md) — Server setup, `IDocumentService<TDocument>`, generated schema, and custom errors.
+- [Authentication and Subscriptions](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/authentication-and-subscriptions.md) — WebSocket JWT/OIDC multi-scheme auth, topic filtering, and custom `SubscriptionResolver<TDocument>` subclasses.
+- [Security Model](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/security-model.md) — Policy enforcement guarantees, non-null error payloads, and host persistence contracts.
+- [Checkpoint Precision](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/checkpoint-precision.md) — `ReplicationCheckpointDateTime` 7-digit precision, `(UpdatedAt, Id)` tie traversal, and client echo rules.
+- [Formal Verification](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/formal-verification.md) — TLA+/TLC model checking, contract boundaries, and `CsCheck` property tests.
+- [Migrating from v1 to v2](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/migration-v1-to-v2.md) — Breaking changes and upgrade checklist for `v2.0.0`.
 
 ## Community & Governance
 
-- [Contributing Guide](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md)
-- [Changelog](CHANGELOG.md)
-- [Governance](GOVERNANCE.md)
-- [Security Policy](SECURITY.md)
-- [Code of Conduct](CODE_OF_CONDUCT.md)
-- [MIT License](LICENSE)
+- [Contributing Guide](https://github.com/Ziptility/RxDBDotNet/blob/main/CONTRIBUTING.md) and [AGENTS.md](https://github.com/Ziptility/RxDBDotNet/blob/main/AGENTS.md)
+- [Changelog](https://github.com/Ziptility/RxDBDotNet/blob/main/CHANGELOG.md)
+- [Governance](https://github.com/Ziptility/RxDBDotNet/blob/main/GOVERNANCE.md)
+- [Security Policy](https://github.com/Ziptility/RxDBDotNet/blob/main/SECURITY.md)
+- [Code of Conduct](https://github.com/Ziptility/RxDBDotNet/blob/main/CODE_OF_CONDUCT.md)
+- [MIT License](https://github.com/Ziptility/RxDBDotNet/blob/main/LICENSE)

@@ -2,7 +2,7 @@ name: Feature request
 description: Propose a new feature, API enhancement, or protocol improvement for RxDBDotNet
 title: "feat: "
 labels:
-  - enhancement
+  - feat
 body:
   - type: markdown
     attributes:

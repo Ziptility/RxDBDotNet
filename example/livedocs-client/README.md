@@ -1,4 +1,5 @@
 <!-- example/livedocs-client/README.md -->
+
 # RxDBDotNet Example Client App
 
 ## Introduction
@@ -103,17 +104,17 @@ To run and debug the application in development mode:
 
 1. From the repository root, start SQL Server and Redis with Docker Compose:
 
-    ```bash
-    docker compose -f example/docker-compose.yml up -d
-    ```
+   ```bash
+   docker compose -f example/docker-compose.yml up -d
+   ```
 
 2. Start the backend API:
 
-    ```bash
-    dotnet run --project example/LiveDocs.GraphQLApi
-    ```
+   ```bash
+   dotnet run --project example/LiveDocs.GraphQLApi
+   ```
 
-    This starts the GraphQL API at `http://localhost:5414/graphql`.
+   This starts the GraphQL API at `http://localhost:5414/graphql`.
 
 3. In a new terminal, navigate to the `example/livedocs-client` directory.
 
@@ -151,9 +152,10 @@ To run the full stack with a production build of the frontend:
    dotnet run --project example/LiveDocs.GraphQLApi --configuration Release
    ```
 
-3. Build and start the frontend from `example/livedocs-client`:
+3. In a new terminal, build and start the frontend from `example/livedocs-client`:
 
    ```bash
+   cd example/livedocs-client
    npm run build
    npm run start
    ```

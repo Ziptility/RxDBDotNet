@@ -80,9 +80,8 @@ export const updateReplicationToken = async (
  * 4. Type Safety: The functions are now more type-safe, using TypeScript's strict mode.
  *    Always maintain strict typing to catch potential errors at compile-time.
  *
- * 5. Asynchronous Operations: The updateReplicationToken function uses Promise.all for
- *    concurrent execution. Be aware of potential race conditions when updating multiple
- *    replication states simultaneously.
+ * 5. Header Updates: The updateReplicationToken function updates each replication
+ *    state sequentially via setHeaders inside handleAsyncError.
  *
  * 6. Extensibility: The code is structured to easily add new collection types for replication.
  *    When adding a new collection, ensure to update the LiveDocsReplicationStates type and

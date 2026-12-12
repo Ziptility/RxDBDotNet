@@ -257,10 +257,15 @@ parse_cfg_tokens() {
                     clean = clean " __STRING__ "
                     continue
                 }
+                if (index("{}()[],=", ch) > 0) {
+                    clean = clean " " ch " "
+                    i++
+                    continue
+                }
                 clean = clean ch
                 i++
             }
-            count = split(clean, toks, /[ \t]+/)
+            count = split(clean, toks, /[ \t\f\v]+/)
             for (j = 1; j <= count; j++) {
                 if (toks[j] != "") {
                     print toks[j]
@@ -355,13 +360,9 @@ extract_cfg_properties() {
             kw["ACTION_CONSTRAINTS"] = 1
             kw["SYMMETRY"] = 1
             kw["VIEW"] = 1
-            kw["ALIAS"] = 1
-            kw["POSTCONDITION"] = 1
             kw["CHECK_DEADLOCK"] = 1
             kw["TYPE"] = 1
             kw["TYPE_CONSTRAINT"] = 1
-            kw["TERMINAL"] = 1
-            kw["CONJECTURE"] = 1
         }
         {
             tok = $0

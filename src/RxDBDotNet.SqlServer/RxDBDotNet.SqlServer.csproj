@@ -22,7 +22,7 @@
         <Version>2.0.0</Version>
         <Authors>Ziptility;RxDBDotNet Contributors</Authors>
         <Company>RxDBDotNet Open Source Project</Company>
-        <Copyright>© $([System.DateTime]::Now.Year) Ziptility and Contributors to the RxDBDotNet Project</Copyright>
+        <Copyright>Copyright (c) Ziptility and Contributors to the RxDBDotNet Project</Copyright>
         <Description>First-class SQL Server persistence provider for RxDBDotNet with RowVersion optimistic concurrency control, MIN_ACTIVE_ROWVERSION() RCSI pull visibility, and database-side SYSDATETIMEOFFSET() timestamps.</Description>
         <PackageTags>rxdb;graphql;replication;offline-first;realtime;dotnet;sqlserver;efcore</PackageTags>
         <PackageReadmeFile>README.md</PackageReadmeFile>

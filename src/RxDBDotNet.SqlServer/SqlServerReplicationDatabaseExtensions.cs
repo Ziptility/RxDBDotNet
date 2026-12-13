@@ -2,7 +2,6 @@
 
 using System;
 using System.Data;
-using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
@@ -31,7 +30,6 @@ public static class SqlServerReplicationDatabaseExtensions
     /// <param name="database">The EF Core <see cref="DatabaseFacade"/> targeting SQL Server.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns><see langword="true"/> if <c>is_read_committed_snapshot_on</c> is enabled; otherwise <see langword="false"/>.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when SQL Server does not return a valid RCSI state.</exception>
     public static async Task<bool> IsReadCommittedSnapshotEnabledAsync(
         this DatabaseFacade database,
         CancellationToken cancellationToken = default)
@@ -54,13 +52,7 @@ public static class SqlServerReplicationDatabaseExtensions
                 command.Transaction = database.CurrentTransaction?.GetDbTransaction();
 
                 var result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-                if (result is null || result is DBNull)
-                {
-                    throw new InvalidOperationException(
-                        "Unable to determine READ_COMMITTED_SNAPSHOT state from sys.databases for the current SQL Server database.");
-                }
-
-                return Convert.ToBoolean(result, CultureInfo.InvariantCulture);
+                return (bool)result!;
             }
         }
         finally
@@ -84,7 +76,7 @@ public static class SqlServerReplicationDatabaseExtensions
     /// <param name="database">The EF Core <see cref="DatabaseFacade"/> targeting SQL Server.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <exception cref="InvalidOperationException">
-    /// Thrown if invoked inside an active database transaction or if RCSI remains disabled after execution.
+    /// Thrown if invoked inside an active database transaction.
     /// </exception>
     public static async Task EnableReadCommittedSnapshotAsync(
         this DatabaseFacade database,
@@ -127,15 +119,6 @@ public static class SqlServerReplicationDatabaseExtensions
             }
         }
 
-        if (connection is SqlConnection sqlConnection)
-        {
-            SqlConnection.ClearPool(sqlConnection);
-        }
-
-        if (!await database.IsReadCommittedSnapshotEnabledAsync(cancellationToken).ConfigureAwait(false))
-        {
-            throw new InvalidOperationException(
-                "Failed to enable READ_COMMITTED_SNAPSHOT ON on the target SQL Server database.");
-        }
+        SqlConnection.ClearPool((SqlConnection)connection);
     }
 }

@@ -55,13 +55,12 @@ internal sealed class PushPayloadNonNullDataTypeInterceptor : TypeInterceptor
         ITypeCompletionContext completionContext,
         ObjectFieldDefinition mutationField)
     {
-        if (!mutationField.ContextData.ContainsKey(PushMutationFieldContextKey)
-            || mutationField.Type is null
-            || !completionContext.TryGetType<IType>(mutationField.Type, out var fieldType))
+        if (!mutationField.ContextData.ContainsKey(PushMutationFieldContextKey))
         {
             return;
         }
 
+        var fieldType = completionContext.GetType<IType>(mutationField.Type!);
         var documentTypeName = fieldType.NamedType().Name;
         var dataFieldName = completionContext.DescriptorContext.Naming.FormatFieldName(documentTypeName);
         _pushMutationFields.Add((mutationField, dataFieldName));
@@ -94,12 +93,8 @@ internal sealed class PushPayloadNonNullDataTypeInterceptor : TypeInterceptor
             return;
         }
 
-        var dataField = objectTypeDefinition.Fields.FirstOrDefault(
+        var dataField = objectTypeDefinition.Fields.First(
             f => !f.IsIntrospectionField && string.Equals(f.Name, dataFieldName, StringComparison.Ordinal));
-        if (dataField is null)
-        {
-            return;
-        }
 
         dataField.MiddlewareDefinitions.Insert(
             0,

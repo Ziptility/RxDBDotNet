@@ -49,6 +49,9 @@ jobs:
       - name: Scan tracked files for secrets
         run: python3 -B scripts/check-tracked-secrets.py
 
+      - name: Test coverage enforcement gate
+        run: python3 -B -m unittest scripts/test_check_coverage.py
+
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -88,13 +91,17 @@ jobs:
           rm -rf ./artifacts/nuget-check
 
       - name: Run tests with coverage
-        run: >-
-          dotnet test ./tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj
-          --configuration Release
-          --no-build
-          --collect:"XPlat Code Coverage"
-          --settings coverlet.runsettings
+        run: |
+          rm -rf ./tests/RxDBDotNet.Tests/TestResults
+          dotnet test ./tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
+            --configuration Release \
+            --no-build \
+            --collect:"XPlat Code Coverage" \
+            --settings coverlet.runsettings
         timeout-minutes: 10
+
+      - name: Enforce 100% line and branch coverage
+        run: python3 -B scripts/check_coverage.py
 
       - name: Upload coverage to Codecov
         if: >-

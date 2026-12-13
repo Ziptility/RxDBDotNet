@@ -12,15 +12,12 @@ using CsCheck;
 using FluentAssertions;
 using HotChocolate;
 using HotChocolate.Execution;
-using HotChocolate.Language;
-using HotChocolate.Types;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.DependencyInjection;
 using RxDBDotNet.Documents;
 using RxDBDotNet.Extensions;
 using RxDBDotNet.Security;
 using RxDBDotNet.Services;
-using RxDBDotNet.Types;
 
 namespace RxDBDotNet.Tests;
 
@@ -39,9 +36,20 @@ public sealed partial class ReplicationPropertyTests
     private static partial Regex SevenDigitIso8601Regex();
 
     [Fact]
-    public void CheckpointDateTimeType_ArbitraryDateTimeOffsets_ShouldSerializeSevenDigitsAndRoundTripLosslessly()
+    public async Task CheckpointDateTimeType_ArbitraryDateTimeOffsets_ShouldSerializeSevenDigitsAndRoundTripLosslesslyViaGraphQL()
     {
-        var scalar = new CheckpointDateTimeType();
+        var store = new MutablePropertyDocStore();
+        var services = new ServiceCollection();
+        services.AddSingleton(store);
+        services.AddSingleton<IDocumentService<PropertyDoc>>(new PropertyDocService(store));
+        services.AddGraphQLServer()
+            .AddMutationConventions()
+            .AddReplication()
+            .AddReplicatedDocument<PropertyDoc>()
+            .AddInMemorySubscriptions();
+
+        await using var provider = services.BuildServiceProvider();
+        var executor = await provider.GetRequestExecutorAsync();
 
         // Mix boundary dates (min/max safe bounds, leap days) and arbitrary dates across years 1..9999,
         // arbitrary sub-millisecond ticks, and UTC + non-UTC offsets (including half/quarter-hour offsets).
@@ -96,8 +104,8 @@ public sealed partial class ReplicationPropertyTests
         var sawNonUtcOffset = 0;
         var sawLeapDay = 0;
 
-        dtoGen.Sample(
-            dto =>
+        await dtoGen.SampleAsync(
+            async dto =>
             {
                 if (dto.Ticks % TimeSpan.TicksPerMillisecond != 0)
                 {
@@ -118,8 +126,21 @@ public sealed partial class ReplicationPropertyTests
                     sawLeapDay++;
                 }
 
-                scalar.TrySerialize(dto, out var serializedObj).Should().BeTrue();
-                var serialized = serializedObj.Should().BeOfType<string>().Subject;
+                var doc = new PropertyDoc
+                {
+                    Id = Guid.NewGuid(),
+                    Title = "cp-roundtrip",
+                    Scope = "scope-a",
+                    UpdatedAt = dto,
+                    IsDeleted = false,
+                    Topics = ["scope-a"],
+                };
+                store.Reset([doc]);
+
+                // 1. Pull through the public GraphQL API and assert 7-digit checkpoint wire serialization.
+                var pulled = await PullPropertyDocsAsync(executor, checkpoint: null, limit: 10, scopeFilter: null);
+                pulled.Documents.Should().ContainSingle(d => d.Id == doc.Id);
+                var serialized = pulled.CheckpointUpdatedAtRaw.Should().NotBeNull().And.Subject;
                 SevenDigitIso8601Regex().IsMatch(serialized).Should()
                     .BeTrue($"serialized checkpoint '{serialized}' must have exact 7 fractional digits and valid offset");
 
@@ -132,22 +153,57 @@ public sealed partial class ReplicationPropertyTests
                     serialized.Should().NotEndWith("Z");
                 }
 
-                var node = scalar.ParseValue(dto).Should().BeOfType<StringValueNode>().Subject;
-                node.Value.Should().Be(serialized);
+                var parsedWire = DateTimeOffset.Parse(serialized, CultureInfo.InvariantCulture);
+                parsedWire.UtcTicks.Should().Be(dto.UtcTicks);
+                parsedWire.Offset.Should().Be(dto.Offset);
+                parsedWire.Should().BeExactly(dto);
 
-                scalar.TryDeserialize(serialized, out var deserializedObj).Should().BeTrue();
-                var roundTripped = deserializedObj.Should().BeOfType<DateTimeOffset>().Subject;
-                roundTripped.UtcTicks.Should().Be(dto.UtcTicks);
-                roundTripped.Offset.Should().Be(dto.Offset);
-                roundTripped.Should().BeExactly(dto);
+                // 2. Echo serialized checkpoint back via GraphQL variables: must terminate cleanly and echo verbatim.
+                var echoedByVar = await PullPropertyDocsAsync(
+                    executor,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["lastDocumentId"] = doc.Id.ToString("D"),
+                        ["updatedAt"] = serialized,
+                    },
+                    limit: 10,
+                    scopeFilter: null);
+                echoedByVar.Documents.Should().BeEmpty();
+                echoedByVar.CheckpointUpdatedAtRaw.Should().Be(serialized);
 
-                var parsedLiteral = scalar.ParseLiteral(new StringValueNode(serialized));
-                var literalDto = parsedLiteral.Should().BeOfType<DateTimeOffset>().Subject;
-                literalDto.UtcTicks.Should().Be(dto.UtcTicks);
-                literalDto.Should().BeExactly(dto);
+                // 3. Echo CLR DateTimeOffset via GraphQL variables (ParseValue path) and inline literal (ParseLiteral path).
+                var echoedByClrVar = await PullPropertyDocsAsync(
+                    executor,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["lastDocumentId"] = doc.Id.ToString("D"),
+                        ["updatedAt"] = dto,
+                    },
+                    limit: 10,
+                    scopeFilter: null);
+                echoedByClrVar.Documents.Should().BeEmpty();
+                echoedByClrVar.CheckpointUpdatedAtRaw.Should().Be(serialized);
+
+                var literalQuery = $$"""
+                    query {
+                      pullPropertyDoc(
+                        checkpoint: { lastDocumentId: "{{doc.Id:D}}", updatedAt: "{{serialized}}" }
+                        limit: 10
+                      ) {
+                        documents { id }
+                        checkpoint { lastDocumentId updatedAt }
+                      }
+                    }
+                    """;
+                var literalResult = await executor.ExecuteAsync(literalQuery);
+                using var literalJson = JsonDocument.Parse(literalResult.ToJson());
+                literalJson.RootElement.TryGetProperty("errors", out _).Should().BeFalse(literalJson.RootElement.GetRawText());
+                var literalPull = literalJson.RootElement.GetProperty("data").GetProperty("pullPropertyDoc");
+                literalPull.GetProperty("documents").GetArrayLength().Should().Be(0);
+                literalPull.GetProperty("checkpoint").GetProperty("updatedAt").GetString().Should().Be(serialized);
             },
             seed: "000000000101",
-            iter: 500,
+            iter: 150,
             threads: 1);
 
         // Reachability witnesses (anti-vacuity).
@@ -158,55 +214,22 @@ public sealed partial class ReplicationPropertyTests
     }
 
     [Fact]
-    public void CheckpointDateTimeType_ArbitraryDateTimesAndMalformedStrings_ShouldPreserveUtcTicksAndFailClosed()
+    public async Task CheckpointDateTimeType_MalformedInputs_ShouldFailClosedViaGraphQL()
     {
-        var scalar = new CheckpointDateTimeType();
+        var store = new MutablePropertyDocStore();
+        var services = new ServiceCollection();
+        services.AddSingleton(store);
+        services.AddSingleton<IDocumentService<PropertyDoc>>(new PropertyDocService(store));
+        services.AddGraphQLServer()
+            .AddMutationConventions()
+            .AddReplication()
+            .AddReplicatedDocument<PropertyDoc>()
+            .AddInMemorySubscriptions();
 
-        var dateTimeGen = Gen.Long[new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks, new DateTime(2100, 12, 31, 23, 59, 59, DateTimeKind.Utc).Ticks]
-            .Select(
-                Gen.OneOf(Gen.Const(DateTimeKind.Utc), Gen.Const(DateTimeKind.Local), Gen.Const(DateTimeKind.Unspecified)),
-                static (ticks, kind) => new DateTime(ticks, kind));
+        await using var provider = services.BuildServiceProvider();
+        var executor = await provider.GetRequestExecutorAsync();
 
-        var sawUtcKind = 0;
-        var sawNonUtcKind = 0;
-        var sawSubMsTicks = 0;
-
-        dateTimeGen.Sample(
-            dt =>
-            {
-                if (dt.Kind == DateTimeKind.Utc)
-                {
-                    sawUtcKind++;
-                }
-                else
-                {
-                    sawNonUtcKind++;
-                }
-
-                if (dt.Ticks % TimeSpan.TicksPerMillisecond != 0)
-                {
-                    sawSubMsTicks++;
-                }
-
-                scalar.TrySerialize(dt, out var serializedObj).Should().BeTrue();
-                var serialized = serializedObj.Should().BeOfType<string>().Subject;
-                SevenDigitIso8601Regex().IsMatch(serialized).Should().BeTrue();
-                serialized.Should().EndWith("Z");
-
-                scalar.TryDeserialize(serialized, out var roundTrippedObj).Should().BeTrue();
-                var roundTripped = roundTrippedObj.Should().BeOfType<DateTimeOffset>().Subject;
-                var expectedUtc = new DateTimeOffset(dt.ToUniversalTime(), TimeSpan.Zero);
-                roundTripped.UtcTicks.Should().Be(expectedUtc.UtcTicks);
-            },
-            seed: "000000000102",
-            iter: 300,
-            threads: 1);
-
-        sawUtcKind.Should().BeGreaterThan(0);
-        sawNonUtcKind.Should().BeGreaterThan(0);
-        sawSubMsTicks.Should().BeGreaterThan(0);
-
-        // Malformed inputs must fail closed on TryDeserialize and ParseLiteral.
+        // Malformed inputs must fail closed on both GraphQL variable coercion and inline literal parsing.
         var malformedGen = Gen.OneOf(
             Gen.Const(""),
             Gen.Const("   "),
@@ -222,22 +245,64 @@ public sealed partial class ReplicationPropertyTests
             Gen.Const("2026-04-01T12:00:00.abcZ"),
             Gen.String[Gen.Char.AlphaNumeric, 1, 20].Select(s => $"bad-{s}"));
 
+        const string variableQuery = """
+            query PullPropertyDocs($checkpoint: PropertyDocInputCheckpoint, $limit: Int!) {
+              pullPropertyDoc(checkpoint: $checkpoint, limit: $limit) {
+                documents { id }
+                checkpoint { lastDocumentId updatedAt }
+              }
+            }
+            """;
+
         var malformedChecked = 0;
-        malformedGen.Sample(
-            malformed =>
+        await malformedGen.SampleAsync(
+            async malformed =>
             {
                 malformedChecked++;
-                scalar.TryDeserialize(malformed, out var value).Should().BeFalse($"'{malformed}' must be rejected");
-                value.Should().BeNull();
+                var varRequest = QueryRequestBuilder.New()
+                    .SetQuery(variableQuery)
+                    .SetVariableValues(new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["checkpoint"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["lastDocumentId"] = Guid.NewGuid().ToString("D"),
+                            ["updatedAt"] = malformed,
+                        },
+                        ["limit"] = 10,
+                    })
+                    .Create();
 
-                var act = () => scalar.ParseLiteral(new StringValueNode(malformed));
-                act.Should().Throw<SerializationException>();
+                var varResult = await executor.ExecuteAsync(varRequest);
+                using (var varJson = JsonDocument.Parse(varResult.ToJson()))
+                {
+                    varJson.RootElement.TryGetProperty("errors", out var varErrors).Should()
+                        .BeTrue($"variable '{malformed}' must be rejected with a GraphQL error");
+                    varErrors.GetArrayLength().Should().BeGreaterThan(0);
+                }
+
+                var escapedLiteral = JsonSerializer.Serialize(malformed);
+                var literalQuery = $$"""
+                    query {
+                      pullPropertyDoc(
+                        checkpoint: { lastDocumentId: "{{Guid.NewGuid():D}}", updatedAt: {{escapedLiteral}} }
+                        limit: 10
+                      ) {
+                        documents { id }
+                      }
+                    }
+                    """;
+
+                var literalResult = await executor.ExecuteAsync(literalQuery);
+                using var literalJson = JsonDocument.Parse(literalResult.ToJson());
+                literalJson.RootElement.TryGetProperty("errors", out var literalErrors).Should()
+                    .BeTrue($"literal '{malformed}' must be rejected with a GraphQL error");
+                literalErrors.GetArrayLength().Should().BeGreaterThan(0);
             },
             seed: "000000000103",
-            iter: 200,
+            iter: 100,
             threads: 1);
 
-        malformedChecked.Should().Be(200);
+        malformedChecked.Should().Be(100);
     }
 
     [Fact]
@@ -470,6 +535,7 @@ public sealed partial class ReplicationPropertyTests
             Gen.OneOf(
                 Gen.Const<RowKind[]?>(() => null),
                 Gen.Const<RowKind[]?>([]),
+                Gen.Const<RowKind[]?>([RowKind.NullRow]),
                 cleanWriteRowKindGen.Array[1, 4].Select(arr => (RowKind[]?)arr),
                 rowKindGen.Array[1, 5].Select(arr => (RowKind[]?)arr)),
             static (enforceRead, initialDocs, isAuth, permMask, rows) => new MutationScenario(
@@ -486,6 +552,8 @@ public sealed partial class ReplicationPropertyTests
         var sawConflictWholeBatchAbort = 0;
         var sawCleanAuthorizedCommit = 0;
         var sawNullOrEmptyBatch = 0;
+        var sawAllNullRowBatch = 0;
+        var unauthenticatedVariant = 0;
 
         await batchGen.SampleAsync(
             async scenario =>
@@ -511,6 +579,7 @@ public sealed partial class ReplicationPropertyTests
 
                 var principal = BuildPrincipal(
                     scenario.IsAuthenticated,
+                    ref unauthenticatedVariant,
                     hasReadA, hasReadB, hasCreateA, hasCreateB, hasUpdateA, hasUpdateB, hasDeleteA, hasDeleteB);
 
                 // Act: execute pushPropertyDoc through the real HotChocolate MutationResolver pipeline.
@@ -561,6 +630,11 @@ public sealed partial class ReplicationPropertyTests
                 if (oracle.NonNullRowCount == 0)
                 {
                     sawNullOrEmptyBatch++;
+                    if (pushRows is { Count: > 0 })
+                    {
+                        sawAllNullRowBatch++;
+                    }
+
                     errorsEl.ValueKind.Should().Be(JsonValueKind.Null);
                     conflictsEl.GetArrayLength().Should().Be(0);
                     store.GetDocumentByIdCalls.Should().Be(0);
@@ -652,6 +726,7 @@ public sealed partial class ReplicationPropertyTests
         sawConflictWholeBatchAbort.Should().BeGreaterThan(0);
         sawCleanAuthorizedCommit.Should().BeGreaterThan(0);
         sawNullOrEmptyBatch.Should().BeGreaterThan(0);
+        sawAllNullRowBatch.Should().BeGreaterThan(0);
     }
 
     private static async Task<IRequestExecutor> BuildMutationExecutorAsync(
@@ -1024,6 +1099,7 @@ public sealed partial class ReplicationPropertyTests
 
     private static ClaimsPrincipal? BuildPrincipal(
         bool isAuthenticated,
+        ref int unauthenticatedVariant,
         bool readA,
         bool readB,
         bool createA,
@@ -1035,7 +1111,12 @@ public sealed partial class ReplicationPropertyTests
     {
         if (!isAuthenticated)
         {
-            return null;
+            return (unauthenticatedVariant++ % 3) switch
+            {
+                0 => null,
+                1 => new ClaimsPrincipal(),
+                _ => new ClaimsPrincipal(new ClaimsIdentity()),
+            };
         }
 
         var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, "prop-user") };

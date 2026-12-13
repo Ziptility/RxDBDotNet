@@ -14,18 +14,10 @@ namespace RxDBDotNet.SqlServer;
 public static class SqlServerReplicationFunctions
 {
     internal static readonly MethodInfo SysDateTimeOffsetMethod =
-        typeof(SqlServerReplicationFunctions).GetMethod(
-            nameof(SysDateTimeOffset),
-            BindingFlags.Public | BindingFlags.Static,
-            Type.EmptyTypes)
-        ?? throw new InvalidOperationException($"Could not locate {nameof(SysDateTimeOffset)} method.");
+        ((Func<DateTimeOffset>)SysDateTimeOffset).Method;
 
     internal static readonly MethodInfo IsRowVersionBeforeMinActiveMethod =
-        typeof(SqlServerReplicationFunctions).GetMethod(
-            nameof(IsRowVersionBeforeMinActive),
-            BindingFlags.Public | BindingFlags.Static,
-            [typeof(byte[])])
-        ?? throw new InvalidOperationException($"Could not locate {nameof(IsRowVersionBeforeMinActive)} method.");
+        ((Func<byte[], bool>)IsRowVersionBeforeMinActive).Method;
 
     /// <summary>
     /// Represents SQL Server's <c>SYSDATETIMEOFFSET()</c> built-in function inside EF Core LINQ queries and bulk updates.

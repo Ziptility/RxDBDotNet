@@ -36,7 +36,7 @@ public class BasicDocumentOperationsTests : IAsyncLifetime
         {
             Id = workspaceId,
             Name = Strings.CreateString(),
-            UpdatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow.AddDays(-1), // Stale client timestamp; backend overwrites with server time
             IsDeleted = false,
             Topics = new List<string>
             {

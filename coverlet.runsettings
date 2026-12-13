@@ -6,7 +6,7 @@
                 <Configuration>
                     <Format>lcov</Format>
                     <Output>coverage.lcov</Output>
-                    <Include>[RxDBDotNet]*</Include>
+                    <Include>[RxDBDotNet]*,[RxDBDotNet.SqlServer]*</Include>
                     <ExcludeByAttribute>Obsolete,GeneratedCodeAttribute,CompilerGeneratedAttribute</ExcludeByAttribute>
                     <ExcludeByFile>**/Program.cs,**/Startup.cs</ExcludeByFile>
                     <IncludeTestAssembly>false</IncludeTestAssembly>

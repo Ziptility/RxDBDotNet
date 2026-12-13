@@ -648,28 +648,27 @@ public sealed class SqlServerConcurrencyAndVisibilityTests : IAsyncLifetime
         var topics = workspace.Topics?.Value ?? [workspaceId.ToString("D")];
         throwOnceFlag.Arm(workspaceId);
 
-        var result = await PostPushWorkspaceAsync(
-        [
-            new
+        var pushRow = new
+        {
+            assumedMasterState = new
             {
-                assumedMasterState = new
-                {
-                    id = workspaceId,
-                    name = workspace.Name!.Value,
-                    updatedAt = workspace.UpdatedAt!.Value.ToUniversalTime().ToString("O"),
-                    isDeleted = workspace.IsDeleted!.Value,
-                    topics,
-                },
-                newDocumentState = new
-                {
-                    id = workspaceId,
-                    name = $"emp-{Guid.NewGuid():N}"[..24],
-                    updatedAt = DateTimeOffset.UtcNow.ToString("O"),
-                    isDeleted = false,
-                    topics,
-                },
+                id = workspaceId,
+                name = workspace.Name!.Value,
+                updatedAt = workspace.UpdatedAt!.Value.ToUniversalTime().ToString("O"),
+                isDeleted = workspace.IsDeleted!.Value,
+                topics,
             },
-        ]);
+            newDocumentState = new
+            {
+                id = workspaceId,
+                name = $"emp-{Guid.NewGuid():N}"[..24],
+                updatedAt = DateTimeOffset.UtcNow.ToString("O"),
+                isDeleted = false,
+                topics,
+            },
+        };
+
+        var result = await PostPushWorkspaceAsync([null, pushRow, pushRow]);
 
         result.TopLevelErrorCount.Should().Be(0, result.RawBody);
         result.PayloadErrorCount.Should().Be(0, result.RawBody);
@@ -1222,6 +1221,416 @@ public sealed class SqlServerConcurrencyAndVisibilityTests : IAsyncLifetime
             .WithMessage("*active database transaction*");
 
         await transaction.RollbackAsync(ct);
+    }
+
+    [Fact]
+    public void SqlServerReplicationFunctions_DirectInvocationOutsideEfCoreQuery_ShouldThrowNotSupportedException()
+    {
+        Action sysDateTimeOffset = () => _ = SqlServerReplicationFunctions.SysDateTimeOffset();
+        sysDateTimeOffset.Should().Throw<NotSupportedException>()
+            .WithMessage("*ConfigureSqlServerReplication*");
+
+        Action rowVersionCompare = () => _ = SqlServerReplicationFunctions.IsRowVersionBeforeMinActive([1, 2, 3, 4, 5, 6, 7, 8]);
+        rowVersionCompare.Should().Throw<NotSupportedException>()
+            .WithMessage("*ConfigureSqlServerReplication*");
+    }
+
+    [Fact]
+    public void ModelBuilderConfigurationAndValidation_ShouldCoverUniqueIndexCreationAndAllFailClosedChecks()
+    {
+        // 1. Entity with surrogate PK and NO unique constraint on ReplicatedDocumentId: ConfigureSqlServerReplication creates unique index.
+        using (var autoIndexContext = new AutoUniqueIndexDbContext())
+        {
+            var entityType = autoIndexContext.Model.FindEntityType(typeof(EntityWithoutRowVersionAttribute))!;
+            entityType.GetIndexes().Should().ContainSingle(i =>
+                i.IsUnique
+                && i.Properties.Count == 1
+                && string.Equals(i.Properties[0].Name, nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId), StringComparison.Ordinal));
+            Action validate = () => autoIndexContext.ValidateSqlServerReplicationModel();
+            validate.Should().NotThrow();
+        }
+
+        // 2. Entity with surrogate PK and an EXISTING unique index on ReplicatedDocumentId: preserves without adding a duplicate.
+        using (var existingIndexContext = new ExistingUniqueIndexDbContext())
+        {
+            var entityType = existingIndexContext.Model.FindEntityType(typeof(EntityWithoutRowVersionAttribute))!;
+            entityType.GetIndexes().Should().ContainSingle(i =>
+                i.IsUnique
+                && i.Properties.Count == 1
+                && string.Equals(i.Properties[0].Name, nameof(ISqlServerReplicatedEntity.ReplicatedDocumentId), StringComparison.Ordinal));
+            Action validate = () => existingIndexContext.ValidateSqlServerReplicationModel();
+            validate.Should().NotThrow();
+        }
+
+        // 3. Entity ignoring RowVersion fails closed on ValidateSqlServerReplicationModel.
+        using (var ignoredRowVersionContext = new IgnoredRowVersionDbContext())
+        {
+            Action validate = () => ignoredRowVersionContext.ValidateSqlServerReplicationModel();
+            validate.Should().Throw<InvalidOperationException>()
+                .WithMessage("*does not map property 'RowVersion'*");
+        }
+
+        // 4. Entity with IsConcurrencyToken=true but ValueGenerated=Never fails closed.
+        using (var concurrencyOnlyContext = new ConcurrencyOnlyRowVersionDbContext())
+        {
+            Action validate = () => concurrencyOnlyContext.ValidateSqlServerReplicationModel();
+            validate.Should().Throw<InvalidOperationException>()
+                .WithMessage("*ValueGenerated=Never*rowversion*");
+        }
+
+        // 5. Unmapped entity fails closed on ValidateSqlServerReplicatedEntity<TEntity>.
+        using (var emptyContext = new EmptyModelWithoutFunctionsDbContext())
+        {
+            Action validateEntity = () => emptyContext.Model.ValidateSqlServerReplicatedEntity<EntityWithTimestampAttribute>();
+            validateEntity.Should().Throw<InvalidOperationException>()
+                .WithMessage("*is not mapped in the EF Core model*");
+
+            // 6. Empty model without DbFunctions fails closed referencing "the EF Core model".
+            Action validateEmptyModel = () => emptyContext.ValidateSqlServerReplicationModel();
+            validateEmptyModel.Should().Throw<InvalidOperationException>()
+                .WithMessage("*the EF Core model*ConfigureSqlServerReplication*");
+        }
+    }
+
+    [Fact]
+    public async Task RcsiDatabaseHelpers_OnDatabaseWithRcsiDisabled_ShouldEnableRcsiForClosedAndOpenConnections()
+    {
+        _testContext = new TestScenarioBuilder().Build();
+        var ct = _testContext.CancellationToken;
+        var baseConnectionString = Environment.GetEnvironmentVariable(ConfigKeys.DbConnectionString)
+                                   ?? throw new InvalidOperationException($"The '{ConfigKeys.DbConnectionString}' env variable must be set.");
+
+        var tempDbName = $"RxDBDotNet_RcsiTest_{Guid.NewGuid():N}";
+        var masterBuilder = new SqlConnectionStringBuilder(baseConnectionString) { InitialCatalog = "master" };
+        var tempDbBuilder = new SqlConnectionStringBuilder(baseConnectionString) { InitialCatalog = tempDbName };
+
+        await using (var masterConn = new SqlConnection(masterBuilder.ConnectionString))
+        {
+            await masterConn.OpenAsync(ct);
+            await using var createCmd = masterConn.CreateCommand();
+            createCmd.CommandText = "DECLARE @sql nvarchar(max) = N'CREATE DATABASE ' + QUOTENAME(@dbName) + N';'; EXEC sp_executesql @sql;";
+            createCmd.Parameters.Add(new SqlParameter("@dbName", SqlDbType.NVarChar, 128) { Value = tempDbName });
+            await createCmd.ExecuteNonQueryAsync(ct);
+        }
+
+        try
+        {
+            var tempOptions = new DbContextOptionsBuilder<LiveDocsDbContext>()
+                .UseSqlServer(tempDbBuilder.ConnectionString)
+                .Options;
+
+            // 1. Fresh database has RCSI disabled; EnableReadCommittedSnapshotAsync enables it on a closed connection.
+            await using (var dbContext = new LiveDocsDbContext(tempOptions))
+            {
+                (await dbContext.Database.IsReadCommittedSnapshotEnabledAsync(ct)).Should().BeFalse();
+                await dbContext.Database.EnableReadCommittedSnapshotAsync(ct);
+                (await dbContext.Database.IsReadCommittedSnapshotEnabledAsync(ct)).Should().BeTrue();
+                dbContext.Database.GetDbConnection().State.Should().Be(ConnectionState.Closed);
+            }
+
+            // 2. Disable RCSI, open connection explicitly, and verify EnableReadCommittedSnapshotAsync preserves open connection.
+            await using (var masterConn = new SqlConnection(masterBuilder.ConnectionString))
+            {
+                await masterConn.OpenAsync(ct);
+                await using var disableCmd = masterConn.CreateCommand();
+                disableCmd.CommandText = "DECLARE @sql nvarchar(max) = N'ALTER DATABASE ' + QUOTENAME(@dbName) + N' SET READ_COMMITTED_SNAPSHOT OFF WITH ROLLBACK IMMEDIATE;'; EXEC sp_executesql @sql;";
+                disableCmd.Parameters.Add(new SqlParameter("@dbName", SqlDbType.NVarChar, 128) { Value = tempDbName });
+                await disableCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var openDbContext = new LiveDocsDbContext(tempOptions))
+            {
+                await openDbContext.Database.OpenConnectionAsync(ct);
+                (await openDbContext.Database.IsReadCommittedSnapshotEnabledAsync(ct)).Should().BeFalse();
+
+                await openDbContext.Database.EnableReadCommittedSnapshotAsync(ct);
+
+                openDbContext.Database.GetDbConnection().State.Should().Be(ConnectionState.Open);
+                (await openDbContext.Database.IsReadCommittedSnapshotEnabledAsync(ct)).Should().BeTrue();
+            }
+        }
+        finally
+        {
+            SqlConnection.ClearAllPools();
+            await using var masterConn = new SqlConnection(masterBuilder.ConnectionString);
+            await masterConn.OpenAsync(CancellationToken.None);
+            await using var dropCmd = masterConn.CreateCommand();
+            dropCmd.CommandText = "DECLARE @sql nvarchar(max) = N'ALTER DATABASE ' + QUOTENAME(@dbName) + N' SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ' + QUOTENAME(@dbName) + N';'; EXEC sp_executesql @sql;";
+            dropCmd.Parameters.Add(new SqlParameter("@dbName", SqlDbType.NVarChar, 128) { Value = tempDbName });
+            await dropCmd.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task SqlServerDocumentService_UpdateOrDeleteMissingDocument_ShouldThrowDocumentConcurrencyException()
+    {
+        _testContext = new TestScenarioBuilder().Build();
+        var ct = _testContext.CancellationToken;
+        var connectionString = Environment.GetEnvironmentVariable(ConfigKeys.DbConnectionString)
+                               ?? throw new InvalidOperationException($"The '{ConfigKeys.DbConnectionString}' env variable must be set.");
+
+        var options = new DbContextOptionsBuilder<LiveDocsDbContext>()
+            .UseSqlServer(connectionString)
+            .Options;
+
+        await using var dbContext = new LiveDocsDbContext(options);
+        var publisher = new RecordingEventPublisher();
+        var service = new WorkspaceService(dbContext, publisher);
+        var missingId = Provider.Sql.Create();
+        var missingDoc = new ReplicatedWorkspace
+        {
+            Id = missingId,
+            Name = $"miss-{Guid.NewGuid():N}"[..24],
+            UpdatedAt = DateTimeOffset.UtcNow,
+            IsDeleted = false,
+            Topics = [missingId.ToString("D")],
+        };
+
+        Func<Task<ReplicatedWorkspace>> updateMissing = () => service.UpdateDocumentAsync(missingDoc, ct);
+        var updateEx = await updateMissing.Should().ThrowAsync<DocumentConcurrencyException>();
+        updateEx.Which.ConflictingDocumentIds.Should().ContainSingle().Which.Should().Be(missingId);
+
+        Func<Task<ReplicatedWorkspace>> deleteMissing = () => service.MarkAsDeletedAsync(missingDoc, ct);
+        var deleteEx = await deleteMissing.Should().ThrowAsync<DocumentConcurrencyException>();
+        deleteEx.Which.ConflictingDocumentIds.Should().ContainSingle().Which.Should().Be(missingId);
+    }
+
+    [Fact]
+    public async Task SqlServerDocumentService_StandaloneNoOpSaveAndRepeatedTouchWithoutPriorGet_ShouldCommitCleanly()
+    {
+        _testContext = new TestScenarioBuilder().Build();
+        var ct = _testContext.CancellationToken;
+        var (workspace, _) = await _testContext.HttpClient.CreateWorkspaceAsync(ct);
+        var workspaceId = workspace.Id!.Value;
+        var connectionString = Environment.GetEnvironmentVariable(ConfigKeys.DbConnectionString)
+                               ?? throw new InvalidOperationException($"The '{ConfigKeys.DbConnectionString}' env variable must be set.");
+
+        var options = new DbContextOptionsBuilder<LiveDocsDbContext>()
+            .UseSqlServer(connectionString)
+            .Options;
+
+        await using var dbContext = new LiveDocsDbContext(options);
+        var publisher = new RecordingEventPublisher();
+        var service = new WorkspaceService(dbContext, publisher);
+
+        // 1. Standalone SaveChangesAsync with zero touched replicated entities is a clean no-op.
+        await service.SaveChangesAsync(ct);
+        publisher.PublishedDocuments.Should().BeEmpty();
+
+        // 2. Standalone UpdateDocumentAsync WITHOUT prior GetDocumentByIdAsync, touched twice before SaveChangesAsync,
+        // deduplicates touched entities and publishes a single post-commit event.
+        var firstName = $"upd1-{Guid.NewGuid():N}"[..24];
+        var secondName = $"upd2-{Guid.NewGuid():N}"[..24];
+        await service.UpdateDocumentAsync(
+            new ReplicatedWorkspace
+            {
+                Id = workspaceId,
+                Name = firstName,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                IsDeleted = false,
+                Topics = [workspaceId.ToString("D")],
+            },
+            ct);
+        await service.UpdateDocumentAsync(
+            new ReplicatedWorkspace
+            {
+                Id = workspaceId,
+                Name = secondName,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                IsDeleted = false,
+                Topics = [workspaceId.ToString("D")],
+            },
+            ct);
+
+        await service.SaveChangesAsync(ct);
+
+        publisher.PublishedDocuments.Should().ContainSingle(d => d.Id == workspaceId);
+        var persisted = await dbContext.Workspaces
+            .AsNoTracking()
+            .SingleAsync(w => w.ReplicatedDocumentId == workspaceId, ct);
+        persisted.Name.Should().Be(secondName);
+    }
+
+    [Fact]
+    public async Task SqlServerDocumentService_NonDuplicateSqlAndUpdateUniqueConstraintAndVisibilityAndRollbackErrors_ShouldFailClosed()
+    {
+        _testContext = new TestScenarioBuilder().Build();
+        var ct = _testContext.CancellationToken;
+        var (workspaceA, _) = await _testContext.HttpClient.CreateWorkspaceAsync(ct);
+        var (workspaceB, _) = await _testContext.HttpClient.CreateWorkspaceAsync(ct);
+        var connectionString = Environment.GetEnvironmentVariable(ConfigKeys.DbConnectionString)
+                               ?? throw new InvalidOperationException($"The '{ConfigKeys.DbConnectionString}' env variable must be set.");
+
+        // 1. Push UPDATE colliding with Workspace A's unique Name (SQL 2601 with _addedDocumentIds.Count == 0).
+        var updateCollision = await PostPushWorkspaceAsync(
+        [
+            new
+            {
+                assumedMasterState = new
+                {
+                    id = workspaceB.Id!.Value,
+                    name = workspaceB.Name!.Value,
+                    updatedAt = workspaceB.UpdatedAt!.Value.ToUniversalTime().ToString("O"),
+                    isDeleted = workspaceB.IsDeleted!.Value,
+                    topics = workspaceB.Topics?.Value ?? [workspaceB.Id!.Value.ToString("D")],
+                },
+                newDocumentState = new
+                {
+                    id = workspaceB.Id!.Value,
+                    name = workspaceA.Name!.Value,
+                    updatedAt = DateTimeOffset.UtcNow.ToString("O"),
+                    isDeleted = false,
+                    topics = workspaceB.Topics?.Value ?? [workspaceB.Id!.Value.ToString("D")],
+                },
+            },
+        ],
+        allowNonSuccessStatus: true);
+
+        updateCollision.TopLevelErrorCount.Should().BeGreaterThan(0, updateCollision.RawBody);
+        updateCollision.RawBody.Should().Contain("An error occurred while saving the entity changes");
+        updateCollision.Conflicts.Should().BeEmpty();
+
+        // 2. Non-duplicate SQL Server DbUpdateException (SQL 2628 string truncation on nvarchar(30) Name).
+        var overlongId = Provider.Sql.Create();
+        var nonDuplicateSqlError = await PostPushWorkspaceAsync(
+        [
+            new
+            {
+                assumedMasterState = (object?)null,
+                newDocumentState = new
+                {
+                    id = overlongId,
+                    name = new string('x', 45),
+                    updatedAt = DateTimeOffset.UtcNow.ToString("O"),
+                    isDeleted = false,
+                    topics = new[] { overlongId.ToString("D") },
+                },
+            },
+        ],
+        allowNonSuccessStatus: true);
+
+        nonDuplicateSqlError.TopLevelErrorCount.Should().BeGreaterThan(0, nonDuplicateSqlError.RawBody);
+        nonDuplicateSqlError.RawBody.Should().Contain("An error occurred while saving the entity changes");
+        nonDuplicateSqlError.Conflicts.Should().BeEmpty();
+
+        // 3. Non-SqlException DbUpdateException + rollback throwing (SafeRollbackAsync swallows rollback error and preserves original exception).
+        var faultCommandInterceptor = new NonSqlInsertFailureInterceptor();
+        var faultTransactionInterceptor = new RollbackThrowingTransactionInterceptor();
+        var faultOptions = new DbContextOptionsBuilder<LiveDocsDbContext>()
+            .UseSqlServer(connectionString)
+            .AddInterceptors(faultCommandInterceptor, faultTransactionInterceptor)
+            .Options;
+
+        await using (var faultDbContext = new LiveDocsDbContext(faultOptions))
+        {
+            var publisher = new RecordingEventPublisher();
+            var service = new WorkspaceService(faultDbContext, publisher);
+            var docId = Provider.Sql.Create();
+            await service.CreateDocumentAsync(
+                new ReplicatedWorkspace
+                {
+                    Id = docId,
+                    Name = $"nsql-{Guid.NewGuid():N}"[..24],
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    IsDeleted = false,
+                    Topics = [docId.ToString("D")],
+                },
+                ct);
+
+            faultCommandInterceptor.Arm();
+            faultTransactionInterceptor.Arm();
+
+            Func<Task> save = () => service.SaveChangesAsync(ct);
+            var dbEx = await save.Should().ThrowAsync<DbUpdateException>();
+            dbEx.Which.InnerException.Should().BeOfType<InvalidOperationException>()
+                .Which.Message.Should().Contain("Simulated non-SQL persistence failure");
+            publisher.PublishedDocuments.Should().BeEmpty();
+        }
+
+        // 4. Multi-entity batch where GetBaseEntityQuery() hides one created entity fails closed and rolls back.
+        var hiddenDocId = Provider.Sql.Create();
+        var visibleDocId = Provider.Sql.Create();
+        var plainOptions = new DbContextOptionsBuilder<LiveDocsDbContext>()
+            .UseSqlServer(connectionString)
+            .Options;
+
+        await using (var tenantDbContext = new LiveDocsDbContext(plainOptions))
+        {
+            var publisher = new RecordingEventPublisher();
+            var service = new TenantFilteredWorkspaceService(tenantDbContext, publisher, hiddenDocId);
+            await service.CreateDocumentAsync(
+                new ReplicatedWorkspace
+                {
+                    Id = visibleDocId,
+                    Name = $"visM-{Guid.NewGuid():N}"[..24],
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    IsDeleted = false,
+                    Topics = [visibleDocId.ToString("D")],
+                },
+                ct);
+            await service.CreateDocumentAsync(
+                new ReplicatedWorkspace
+                {
+                    Id = hiddenDocId,
+                    Name = $"hidM-{Guid.NewGuid():N}"[..24],
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    IsDeleted = false,
+                    Topics = [hiddenDocId.ToString("D")],
+                },
+                ct);
+
+            Func<Task> save = () => service.SaveChangesAsync(ct);
+            await save.Should().ThrowAsync<InvalidOperationException>()
+                .WithMessage("*not visible through GetBaseEntityQuery()*");
+            publisher.PublishedDocuments.Should().BeEmpty();
+        }
+
+        await using (var verifyContext = new LiveDocsDbContext(plainOptions))
+        {
+            (await verifyContext.Workspaces.AsNoTracking().AnyAsync(w => w.ReplicatedDocumentId == visibleDocId || w.ReplicatedDocumentId == hiddenDocId, ct))
+                .Should().BeFalse("failed multi-entity visibility stamp must roll back the entire batch");
+        }
+    }
+
+    [Fact]
+    public async Task DocumentConcurrencyException_WhenConflictingIdsEmptyAndDocumentMissing_ShouldFailClosed()
+    {
+        var throwOnceFlag = new ThrowOnceState();
+        _testContext = new TestScenarioBuilder()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton(throwOnceFlag);
+                services.AddScoped<WorkspaceService>();
+                services.RemoveAll<IDocumentService<ReplicatedWorkspace>>();
+                services.AddScoped<IDocumentService<ReplicatedWorkspace>>(sp =>
+                    new EmptyIdsConcurrencyWorkspaceService(
+                        sp.GetRequiredService<WorkspaceService>(),
+                        sp.GetRequiredService<ThrowOnceState>()));
+            })
+            .Build();
+
+        var missingId = Provider.Sql.Create();
+        throwOnceFlag.Arm(missingId);
+
+        var result = await PostPushWorkspaceAsync(
+        [
+            new
+            {
+                assumedMasterState = (object?)null,
+                newDocumentState = new
+                {
+                    id = missingId,
+                    name = $"missE-{Guid.NewGuid():N}"[..24],
+                    updatedAt = DateTimeOffset.UtcNow.ToString("O"),
+                    isDeleted = false,
+                    topics = new[] { missingId.ToString("D") },
+                },
+            },
+        ],
+        allowNonSuccessStatus: true);
+
+        result.TopLevelErrorCount.Should().BeGreaterThan(0, result.RawBody);
+        result.Conflicts.Should().BeEmpty();
     }
 
     private async Task<PushOutcome> PostPushWorkspaceAsync(
@@ -1977,6 +2386,144 @@ public sealed class SqlServerConcurrencyAndVisibilityTests : IAsyncLifetime
                     entity.Property(e => e.UpdatedAt).HasColumnType("datetimeoffset(7)").IsRequired();
                     entity.Property(e => e.RowVersion).IsRowVersion().IsRequired();
                 });
+        }
+    }
+
+    private sealed class AutoUniqueIndexDbContext : DbContext
+    {
+        public DbSet<EntityWithoutRowVersionAttribute> Items => Set<EntityWithoutRowVersionAttribute>();
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            optionsBuilder.UseSqlServer("Server=127.0.0.1,1445;Database=ValidationTestDb;TrustServerCertificate=True");
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<EntityWithoutRowVersionAttribute>(entity => entity.HasKey(e => e.Id));
+            modelBuilder.ConfigureSqlServerReplication();
+        }
+    }
+
+    private sealed class ExistingUniqueIndexDbContext : DbContext
+    {
+        public DbSet<EntityWithoutRowVersionAttribute> Items => Set<EntityWithoutRowVersionAttribute>();
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            optionsBuilder.UseSqlServer("Server=127.0.0.1,1445;Database=ValidationTestDb;TrustServerCertificate=True");
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<EntityWithoutRowVersionAttribute>(entity =>
+            {
+                entity.HasKey(e => e.Id);
+                entity.HasIndex(e => e.ReplicatedDocumentId).IsUnique();
+            });
+            modelBuilder.ConfigureSqlServerReplication();
+        }
+    }
+
+    private sealed class IgnoredRowVersionDbContext : DbContext
+    {
+        public DbSet<EntityWithoutRowVersionAttribute> Items => Set<EntityWithoutRowVersionAttribute>();
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            optionsBuilder.UseSqlServer("Server=127.0.0.1,1445;Database=ValidationTestDb;TrustServerCertificate=True");
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder
+                .UseSqlServerReplicationFunctions()
+                .Entity<EntityWithoutRowVersionAttribute>(entity =>
+                {
+                    entity.HasKey(e => e.Id);
+                    entity.Ignore(e => e.RowVersion);
+                });
+        }
+    }
+
+    private sealed class ConcurrencyOnlyRowVersionDbContext : DbContext
+    {
+        public DbSet<EntityWithoutRowVersionAttribute> Items => Set<EntityWithoutRowVersionAttribute>();
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            optionsBuilder.UseSqlServer("Server=127.0.0.1,1445;Database=ValidationTestDb;TrustServerCertificate=True");
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder
+                .UseSqlServerReplicationFunctions()
+                .Entity<EntityWithoutRowVersionAttribute>(entity =>
+                {
+                    entity.HasKey(e => e.Id);
+                    entity.Property(e => e.RowVersion)
+                        .IsConcurrencyToken()
+                        .ValueGeneratedNever()
+                        .HasColumnType("rowversion");
+                });
+        }
+    }
+
+    private sealed class EmptyModelWithoutFunctionsDbContext : DbContext
+    {
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            optionsBuilder.UseSqlServer("Server=127.0.0.1,1445;Database=ValidationTestDb;TrustServerCertificate=True");
+        }
+    }
+
+    private sealed class NonSqlInsertFailureInterceptor : DbCommandInterceptor
+    {
+        private int _armed;
+
+        public void Arm()
+        {
+            Interlocked.Exchange(ref _armed, 1);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("INSERT INTO", StringComparison.OrdinalIgnoreCase)
+                && Interlocked.Exchange(ref _armed, 0) == 1)
+            {
+                throw new InvalidOperationException("Simulated non-SQL persistence failure.");
+            }
+
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class RollbackThrowingTransactionInterceptor : DbTransactionInterceptor
+    {
+        private int _armed;
+
+        public void Arm()
+        {
+            Interlocked.Exchange(ref _armed, 1);
+        }
+
+        public override ValueTask<InterceptionResult> TransactionRollingBackAsync(
+            DbTransaction transaction,
+            TransactionEventData eventData,
+            InterceptionResult result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _armed, 0) == 1)
+            {
+                throw new InvalidOperationException("Simulated already-aborted SQL Server transaction rollback.");
+            }
+
+            return base.TransactionRollingBackAsync(transaction, eventData, result, cancellationToken);
         }
     }
 

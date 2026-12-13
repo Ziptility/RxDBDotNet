@@ -148,16 +148,138 @@ public class SubscriptionTests : IAsyncLifetime
         subscriptionResponses[0].Errors.Should().BeNullOrEmpty("There should be no errors in the subscription response");
     }
 
-    private static string CreateTestToken(SigningCredentials signingCredentials)
+    [Fact]
+    public async Task ReplicationApiShouldSupportOidcIssuerValidationWithoutNameIdentifierClaim()
     {
-        var claims = new[]
+        // Arrange: OIDC configuration with ValidateIssuer = true and a valid token omitting NameIdentifier.
+        using var rsa = RSA.Create(2048);
+        var signingKey = new RsaSecurityKey(rsa);
+        var signingCredentials = new SigningCredentials(signingKey, SecurityAlgorithms.RsaSha256);
+        const string oidcIssuer = "https://oidc.example.test";
+
+        var token = CreateTestToken(signingCredentials, issuer: oidcIssuer, includeNameIdentifier: false);
+
+        var mockConfigManager = new Mock<IConfigurationManager<OpenIdConnectConfiguration>>();
+        mockConfigManager.Setup(m => m.GetConfigurationAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OpenIdConnectConfiguration
+            {
+                Issuer = oidcIssuer,
+                SigningKeys = { signingKey },
+            });
+
+        TestContext = new TestScenarioBuilder()
+            .WithAuthorization()
+            .ConfigureServices(services =>
+            {
+                services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
+                {
+                    options.Configuration = null;
+                    options.ConfigurationManager = mockConfigManager.Object;
+                    options.TokenValidationParameters = new TokenValidationParameters
+                    {
+                        ValidateIssuerSigningKey = true,
+                        ValidateIssuer = true,
+#pragma warning disable CA5404 // audience validation is outside the scope of this issuer-refresh test
+                        ValidateAudience = false,
+#pragma warning restore CA5404
+                    };
+                });
+            })
+            .Build();
+
+        await using var subscriptionClient = await TestContext.Factory.CreateGraphQLSubscriptionClientAsync(
+            TestContext.CancellationToken,
+            bearerToken: token);
+
+        var subscriptionQuery = new SubscriptionQueryBuilderGql()
+            .WithStreamWorkspace(new WorkspacePullBulkQueryBuilderGql().WithAllFields())
+            .Build();
+
+        // Act
+        var subscriptionTask = CollectSubscriptionDataAsync(subscriptionClient, subscriptionQuery, TestContext.CancellationToken, maxResponses: 1);
+        await Task.Delay(1000, TestContext.CancellationToken);
+        await TestContext.HttpClient.CreateWorkspaceAsync(TestContext.CancellationToken);
+
+        // Assert
+        var subscriptionResponses = await subscriptionTask;
+        subscriptionResponses.Should().HaveCount(1);
+        subscriptionResponses[0].Errors.Should().BeNullOrEmpty();
+    }
+
+    [Fact]
+    public async Task ReplicationApiShouldRejectSubscriptionWhenOidcConfigurationRetrievalFails()
+    {
+        // Arrange: simulate OIDC discovery endpoint failure; WebSocket auth must fail closed.
+        using var rsa = RSA.Create(2048);
+        var signingKey = new RsaSecurityKey(rsa);
+        var signingCredentials = new SigningCredentials(signingKey, SecurityAlgorithms.RsaSha256);
+        var token = CreateTestToken(signingCredentials);
+
+        var mockConfigManager = new Mock<IConfigurationManager<OpenIdConnectConfiguration>>();
+        mockConfigManager.Setup(m => m.GetConfigurationAsync(It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Simulated OIDC metadata outage"));
+
+        TestContext = new TestScenarioBuilder()
+            .WithAuthorization()
+            .ConfigureServices(services =>
+            {
+                services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
+                {
+                    options.Configuration = null;
+                    options.ConfigurationManager = mockConfigManager.Object;
+                });
+            })
+            .Build();
+
+        // Act & Assert
+        Func<Task> act = async () => await TestContext.Factory.CreateGraphQLSubscriptionClientAsync(
+            TestContext.CancellationToken,
+            bearerToken: token);
+
+        await act.Should().ThrowAsync<IOException>();
+    }
+
+    [Fact]
+    public async Task ReplicationApiShouldRejectSubscriptionWhenJwtSchemeMisconfigured()
+    {
+        // Arrange: misconfigured JWT scheme with no token handlers triggers unexpected exception in OnConnectAsync;
+        // interceptor must catch and reject the WebSocket connection fail-closed.
+        using var rsa = RSA.Create(2048);
+        var signingKey = new RsaSecurityKey(rsa);
+        var signingCredentials = new SigningCredentials(signingKey, SecurityAlgorithms.RsaSha256);
+        var token = CreateTestToken(signingCredentials);
+
+        TestContext = new TestScenarioBuilder()
+            .WithAuthorization()
+            .ConfigureServices(services =>
+                services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options => options.TokenHandlers.Clear()))
+            .Build();
+
+        // Act & Assert
+        Func<Task> act = async () => await TestContext.Factory.CreateGraphQLSubscriptionClientAsync(
+            TestContext.CancellationToken,
+            bearerToken: token);
+
+        await act.Should().ThrowAsync<IOException>();
+    }
+
+    private static string CreateTestToken(
+        SigningCredentials signingCredentials,
+        string issuer = "test-issuer",
+        bool includeNameIdentifier = true)
+    {
+        var claims = new List<Claim>
         {
-            new Claim(ClaimTypes.Name, "Test User"),
-            new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),
+            new(ClaimTypes.Name, "Test User"),
         };
 
+        if (includeNameIdentifier)
+        {
+            claims.Add(new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()));
+        }
+
         var token = new JwtSecurityToken(
-            issuer: "test-issuer",
+            issuer: issuer,
             audience: "test-audience",
             claims: claims,
             expires: DateTime.UtcNow.AddHours(1),

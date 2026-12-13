@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 
 namespace RxDBDotNet.Services;
@@ -20,78 +21,34 @@ namespace RxDBDotNet.Services;
 /// conflicts. If no conflicting documents can be resolved on re-read, the resolver rethrows this
 /// exception rather than returning an empty conflict list.
 /// </remarks>
+[SuppressMessage(
+    "Design",
+    "CA1032:Implement standard exception constructors",
+    Justification = "DocumentConcurrencyException requires a descriptive message and accepts optional conflicting document identifiers and an inner exception.")]
+[SuppressMessage(
+    "Design",
+    "RCS1194:Implement exception constructors",
+    Justification = "DocumentConcurrencyException requires a descriptive message and accepts optional conflicting document identifiers and an inner exception.")]
 public class DocumentConcurrencyException : Exception
 {
-    private const string DefaultMessage = "A concurrency conflict occurred while persisting replicated documents.";
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="DocumentConcurrencyException"/> class.
-    /// </summary>
-    public DocumentConcurrencyException()
-        : base(DefaultMessage)
-    {
-        ConflictingDocumentIds = Array.Empty<Guid>();
-    }
-
     /// <summary>
     /// Initializes a new instance of the <see cref="DocumentConcurrencyException"/> class
-    /// with a specified error message.
+    /// with a specified error message, optional identifiers of conflicting documents, and an optional inner exception.
     /// </summary>
     /// <param name="message">The message that describes the concurrency conflict.</param>
-    public DocumentConcurrencyException(string? message)
-        : base(string.IsNullOrWhiteSpace(message) ? DefaultMessage : message)
-    {
-        ConflictingDocumentIds = Array.Empty<Guid>();
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="DocumentConcurrencyException"/> class
-    /// with a specified error message and a reference to the inner exception that is the cause of this exception.
-    /// </summary>
-    /// <param name="message">The message that describes the concurrency conflict.</param>
-    /// <param name="innerException">The exception that is the cause of the current exception.</param>
-    public DocumentConcurrencyException(string? message, Exception? innerException)
-        : base(string.IsNullOrWhiteSpace(message) ? DefaultMessage : message, innerException)
-    {
-        ConflictingDocumentIds = Array.Empty<Guid>();
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="DocumentConcurrencyException"/> class
-    /// with a specified error message and the identifiers of the conflicting documents.
-    /// </summary>
-    /// <param name="message">The message that describes the concurrency conflict.</param>
-    /// <param name="conflictingDocumentIds">The identifiers of the documents involved in the concurrency conflict.</param>
+    /// <param name="conflictingDocumentIds">Optional identifiers of the documents involved in the concurrency conflict.</param>
+    /// <param name="innerException">Optional exception that is the cause of the current exception.</param>
     public DocumentConcurrencyException(
-        string? message,
-        IEnumerable<Guid> conflictingDocumentIds)
-        : this(message, conflictingDocumentIds, innerException: null)
+        string message,
+        IEnumerable<Guid>? conflictingDocumentIds = null,
+        Exception? innerException = null)
+        : base(message, innerException)
     {
-    }
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="DocumentConcurrencyException"/> class
-    /// with a specified error message, the identifiers of the conflicting documents, and an inner exception.
-    /// </summary>
-    /// <param name="message">The message that describes the concurrency conflict.</param>
-    /// <param name="conflictingDocumentIds">The identifiers of the documents involved in the concurrency conflict.</param>
-    /// <param name="innerException">The exception that is the cause of the current exception.</param>
-    public DocumentConcurrencyException(
-        string? message,
-        IEnumerable<Guid>? conflictingDocumentIds,
-        Exception? innerException)
-        : base(string.IsNullOrWhiteSpace(message) ? DefaultMessage : message, innerException)
-    {
-        if (conflictingDocumentIds is null)
-        {
-            ConflictingDocumentIds = Array.Empty<Guid>();
-            return;
-        }
-
-        var deduplicated = conflictingDocumentIds.Distinct().ToArray();
-        ConflictingDocumentIds = deduplicated.Length == 0
+        ConflictingDocumentIds = conflictingDocumentIds is null
             ? Array.Empty<Guid>()
-            : new ReadOnlyCollection<Guid>(deduplicated);
+            : new ReadOnlyCollection<Guid>(conflictingDocumentIds.Distinct().ToArray());
     }
 
     /// <summary>

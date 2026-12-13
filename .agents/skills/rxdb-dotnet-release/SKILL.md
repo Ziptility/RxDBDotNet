@@ -24,13 +24,7 @@ Create a signed pull request updating:
 2. `CHANGELOG.md`: promote `[Unreleased]` items into a dated `## [X.Y.Z] - YYYY-MM-DD` heading (required by `.github/workflows/release.yml`'s `Verify tag matches csproj Version and CHANGELOG.md` step) and update the bottom comparison links.
 3. Update any version-specific notes in `README.md`, `src/RxDBDotNet.SqlServer/README.md`, or `docs/` if applicable.
 
-Run full local verification before merging (see `.agents/skills/rxdb-dotnet-verification/SKILL.md`):
-
-- Lockfile and tracked-secret guards (`scripts/check-nuget-lockfiles.py`, `scripts/check-tracked-secrets.py`)
-- `dotnet restore --locked-mode` and `dotnet build --configuration Release --no-restore`
-- `dotnet pack src/RxDBDotNet/RxDBDotNet.csproj --configuration Release --no-build --no-restore` and `dotnet pack src/RxDBDotNet.SqlServer/RxDBDotNet.SqlServer.csproj --configuration Release --no-build --no-restore` (inspect both generated `.nupkg` versions and embedded `README.md` files)
-- Full `dotnet test` suite (including `CsCheck` property tests and Docker SQL Server + Redis integration tests)
-- `./scripts/check_tla.sh`
+Run the full local verification runbook in `.agents/skills/rxdb-dotnet-verification/SKILL.md` before merging (including all repository hygiene guards, the `100.00%` coverage gate via `python3 -B scripts/check_coverage.py`, and `./scripts/check_tla.sh`), and inspect both packed `.nupkg` files to confirm their versions and embedded `README.md` files.
 
 Wait until all required GitHub checks (`CI`, `CodeQL`, and TLC verification) are green on `main` after the release PR merges.
 

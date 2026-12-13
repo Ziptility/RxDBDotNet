@@ -120,7 +120,7 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
                 .ConfigureAwait(false);
         }
 
-        return conflicts ?? [];
+        return conflicts!;
     }
 
     private static async Task<List<TDocument>> ExecutePushWorkflowAsync(
@@ -166,17 +166,10 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
             return conflicts;
         }
 
-        var seenIds = new HashSet<Guid>();
-
         if (concurrencyException.ConflictingDocumentIds.Count > 0)
         {
             foreach (var documentId in concurrencyException.ConflictingDocumentIds)
             {
-                if (!seenIds.Add(documentId))
-                {
-                    continue;
-                }
-
                 var currentDocument = await documentService.GetDocumentByIdAsync(documentId, cancellationToken)
                     .ConfigureAwait(false);
                 if (currentDocument != null)
@@ -187,6 +180,8 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
 
             return conflicts;
         }
+
+        var seenIds = new HashSet<Guid>();
 
         foreach (var row in documents)
         {
@@ -207,10 +202,6 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
             {
                 conflicts.Add(currentDocument);
             }
-            else if (row.AssumedMasterState != null)
-            {
-                conflicts.Add(row.AssumedMasterState);
-            }
         }
 
         return conflicts;
@@ -225,19 +216,13 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
     /// <param name="cancellationToken">A cancellation token that can be used to cancel the work.</param>
     /// <returns>A tuple containing lists of conflicting, updated, and new documents.</returns>
     private static async Task<(List<TDocument> Conflicts, List<TDocument> Updates, List<TDocument> Creates)> CategorizeDocumentsAsync(
-        List<DocumentPushRow<TDocument>?>? documents,
+        List<DocumentPushRow<TDocument>?> documents,
         IDocumentService<TDocument> service,
         CancellationToken cancellationToken)
     {
         var conflicts = new List<TDocument>();
         var updates = new List<TDocument>();
         var creates = new List<TDocument>();
-
-        // If no documents are provided, return empty lists
-        if (documents == null)
-        {
-            return (conflicts, updates, creates);
-        }
 
         // Iterate through each document to categorize it
         foreach (var document in documents)

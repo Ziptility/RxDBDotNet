@@ -17,16 +17,6 @@ on:
         type: string
         default: ''
 
-concurrency:
-  group: >-
-    triage-and-review-gate-${{
-      github.event.workflow_run.head_sha ||
-      github.event.issue.number ||
-      github.event.inputs.pull_number ||
-      github.run_id
-    }}
-  cancel-in-progress: false
-
 permissions: {}
 
 jobs:
@@ -39,6 +29,22 @@ jobs:
         github.event.workflow_run.event == 'pull_request' &&
         github.event.workflow_run.conclusion != 'skipped'
       )
+    concurrency:
+      group: >-
+        ${{
+          (
+            github.event_name == 'issues' &&
+            format('auto-assign-issue-{0}', github.event.issue.number || github.run_id)
+          ) ||
+          (
+            github.event_name == 'workflow_run' &&
+            github.event.workflow_run.event == 'pull_request' &&
+            github.event.workflow_run.conclusion != 'skipped' &&
+            format('auto-assign-pr-{0}', github.event.workflow_run.head_sha || github.run_id)
+          ) ||
+          format('auto-assign-skipped-{0}', github.run_id)
+        }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -185,6 +191,25 @@ jobs:
         ) &&
         github.event.workflow_run.conclusion != 'skipped'
       )
+    concurrency:
+      group: >-
+        ${{
+          (
+            github.event_name == 'workflow_dispatch' &&
+            format('external-pr-approval-dispatch-{0}', github.event.inputs.pull_number || github.run_id)
+          ) ||
+          (
+            github.event_name == 'workflow_run' &&
+            (
+              github.event.workflow_run.event == 'pull_request' ||
+              github.event.workflow_run.event == 'pull_request_review'
+            ) &&
+            github.event.workflow_run.conclusion != 'skipped' &&
+            format('external-pr-approval-sha-{0}', github.event.workflow_run.head_sha || github.run_id)
+          ) ||
+          format('external-pr-approval-skipped-{0}', github.run_id)
+        }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

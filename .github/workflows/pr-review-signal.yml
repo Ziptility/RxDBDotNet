@@ -14,7 +14,21 @@ on:
     types: [submitted, dismissed]
 
 concurrency:
-  group: pr-signal-${{ github.event_name }}-${{ github.event.pull_request.number }}
+  group: >-
+    ${{
+      (
+        (
+          github.event_name == 'pull_request' ||
+          (
+            github.event_name == 'pull_request_review' &&
+            (github.event.action == 'dismissed' || github.event.review.state != 'commented') &&
+            github.event.review.user.login == 'richardzip'
+          )
+        ) &&
+        format('pr-signal-{0}-{1}', github.event_name, github.event.pull_request.number)
+      ) ||
+      format('pr-signal-skipped-{0}', github.run_id)
+    }}
   cancel-in-progress: false
 
 permissions: {}

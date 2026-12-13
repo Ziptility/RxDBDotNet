@@ -375,6 +375,21 @@ class CheckTlaScriptTests(unittest.TestCase):
         self.assertEqual(xdg_res.returncode, 0, xdg_res.stderr)
         self.assertEqual(len(self._read_jsonl(java_log_xdg)), len(EXPECTED_CONFIGS))
 
+        home_root = self.root / "home-cache"
+        home_jar = home_root / ".cache" / "rxdbdotnet" / "tla2tools-v1.7.4.jar"
+        home_jar.parent.mkdir(parents=True, exist_ok=True)
+        home_jar.write_bytes(VALID_JAR_BYTES)
+        for home_value in (str(home_root), f"{home_root}/"):
+            with self.subTest(home_value=home_value):
+                env_home, java_log_home, curl_log_home = self._build_env(
+                    include_home=False,
+                    extra_env={"HOME": home_value},
+                )
+                home_res = self._run_script(env_home)
+                self.assertEqual(home_res.returncode, 0, home_res.stderr)
+                self.assertEqual(len(self._read_jsonl(java_log_home)), len(EXPECTED_CONFIGS))
+                self.assertEqual(self._read_jsonl(curl_log_home), [])
+
         dir_cache = self.root / "cache_is_dir"
         dir_cache.mkdir()
         env_dir, java_log_dir, curl_log_dir = self._build_env(
@@ -391,11 +406,11 @@ class CheckTlaScriptTests(unittest.TestCase):
         os.symlink(cached_jar, valid_symlink)
         broken_symlink = self.root / "broken-cache-link.jar"
         os.symlink(self.root / "missing-target.jar", broken_symlink)
-        for label, bad_cache in (
-            ("valid_symlink", str(valid_symlink)),
-            ("broken_symlink", str(broken_symlink)),
-            ("whitespace_only", "   "),
-            ("trailing_slash", f"{self.root / 'new-cache-dir'}/"),
+        for label, bad_cache, expected_err in (
+            ("valid_symlink", str(valid_symlink), "not a regular file"),
+            ("broken_symlink", str(broken_symlink), "not a regular file"),
+            ("whitespace_only", "   ", "non-empty regular file path"),
+            ("trailing_slash", f"{self.root / 'new-cache-dir'}/", "non-empty regular file path"),
         ):
             with self.subTest(bad_cache=label):
                 env_bad, java_log_bad, curl_log_bad = self._build_env(
@@ -403,18 +418,28 @@ class CheckTlaScriptTests(unittest.TestCase):
                 )
                 bad_res = self._run_script(env_bad)
                 self.assertNotEqual(bad_res.returncode, 0, f"{label}: expected failure")
+                self.assertIn(expected_err, bad_res.stderr, label)
                 self.assertEqual(self._read_jsonl(java_log_bad), [], label)
                 self.assertEqual(self._read_jsonl(curl_log_bad), [], label)
 
-        env_ws_xdg, java_log_ws_xdg, curl_log_ws_xdg = self._build_env(
-            include_home=False,
-            extra_env={"XDG_CACHE_HOME": "   "},
-        )
-        ws_xdg_res = self._run_script(env_ws_xdg)
-        self.assertNotEqual(ws_xdg_res.returncode, 0)
-        self.assertIn("cache directory must not be empty or whitespace", ws_xdg_res.stderr)
-        self.assertEqual(self._read_jsonl(java_log_ws_xdg), [])
-        self.assertEqual(self._read_jsonl(curl_log_ws_xdg), [])
+        for label, include_home_flag, extra in (
+            ("whitespace_xdg_no_home", False, {"XDG_CACHE_HOME": "   "}),
+            ("whitespace_xdg_with_home", True, {"XDG_CACHE_HOME": "   "}),
+            ("whitespace_home_single_space", False, {"HOME": " "}),
+            ("whitespace_home_spaces", False, {"HOME": "   "}),
+        ):
+            with self.subTest(bad_cache_root=label):
+                env_ws, java_log_ws, curl_log_ws = self._build_env(
+                    include_home=include_home_flag,
+                    extra_env=extra,
+                )
+                ws_res = self._run_script(env_ws)
+                self.assertNotEqual(ws_res.returncode, 0, label)
+                self.assertIn("cache directory must not be empty or whitespace", ws_res.stderr, label)
+                self.assertEqual(self._read_jsonl(java_log_ws), [], label)
+                self.assertEqual(self._read_jsonl(curl_log_ws), [], label)
+                self.assertFalse((self.repo / " ").exists(), label)
+                self.assertFalse((self.repo / "   ").exists(), label)
 
         # Unexpected CLI arguments must fail closed before invoking java or curl.
         for bad_arg in ("--help", "Protocol.cfg"):

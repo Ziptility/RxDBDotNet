@@ -738,8 +738,15 @@ class NuGetLockfileBijectionGuardTests(unittest.TestCase):
             self.assertEqual(failed_ls.stdout.strip(), "guard-error .")
             self.assertEqual(failed_ls.stderr, "")
 
-            # Empty, nonexistent, or NUL-containing rev-parse --show-toplevel output must fail closed.
-            for bad_root in (b"\n", f"{self.repo / 'does-not-exist'}\n".encode("utf-8"), f"{self.repo}\0extra\n".encode("utf-8")):
+            # Empty, nonexistent, double-newline, or NUL-containing rev-parse --show-toplevel output must fail closed.
+            for bad_root in (
+                b"",
+                b"\n",
+                f"{self.repo / 'does-not-exist'}\n".encode("utf-8"),
+                f"{self.repo}\n\n".encode("utf-8"),
+                f"{self.repo}\r\n\r\n".encode("utf-8"),
+                f"{self.repo}\0extra\n".encode("utf-8"),
+            ):
                 toplevel_path.write_bytes(bad_root)
                 bad_root_res = self._run_guard(env=env)
                 self.assertEqual(bad_root_res.returncode, 2, f"bad_root={bad_root!r} stderr={bad_root_res.stderr!r}")

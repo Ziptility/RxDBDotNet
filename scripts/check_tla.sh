@@ -87,10 +87,12 @@ resolve_tla_jar() {
         fi
     else
         local cache_root
+        local cache_suffix=""
         if [[ -n "${XDG_CACHE_HOME:-}" ]]; then
             cache_root="$XDG_CACHE_HOME"
         elif [[ -n "${HOME:-}" ]]; then
-            cache_root="${HOME}/.cache"
+            cache_root="$HOME"
+            cache_suffix="/.cache"
         else
             echo "Error: TLA2TOOLS_CACHE, XDG_CACHE_HOME, or HOME must be set" >&2
             return 1
@@ -99,7 +101,7 @@ resolve_tla_jar() {
             echo "Error: cache directory must not be empty or whitespace" >&2
             return 1
         fi
-        jar_path="${cache_root%/}/rxdbdotnet/tla2tools-${TLA_VERSION}.jar"
+        jar_path="${cache_root%/}${cache_suffix}/rxdbdotnet/tla2tools-${TLA_VERSION}.jar"
     fi
 
     if [[ -L "$jar_path" || ( -e "$jar_path" && ! -f "$jar_path" ) ]]; then

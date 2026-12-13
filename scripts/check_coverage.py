@@ -32,6 +32,10 @@ def _parse_ascii_uint(raw: str) -> int | None:
     return int(raw)
 
 
+def _is_valid_lcov_token(raw: str) -> bool:
+    return bool(raw) and not any(ch.isspace() for ch in raw)
+
+
 @dataclass
 class FileCoverage:
     raw_sf: str
@@ -144,6 +148,8 @@ def parse_lcov(lcov_path: Path, repo_root: Path | None = None) -> list[FileCover
                 raise ValueError(f"Malformed DA numbers at {lcov_path}:{line_no}: {line!r}")
             if src_line <= 0:
                 raise ValueError(f"Invalid DA values at {lcov_path}:{line_no}: {line!r}")
+            if len(parts) == 3 and not _is_valid_lcov_token(parts[2]):
+                raise ValueError(f"Malformed DA checksum at {lcov_path}:{line_no}: {line!r}")
             current.lines[src_line] = current.lines.get(src_line, 0) + hits
             continue
 
@@ -157,12 +163,7 @@ def parse_lcov(lcov_path: Path, repo_root: Path | None = None) -> list[FileCover
                     raise ValueError(f"Invalid BRDA line number at {lcov_path}:{line_no}: {line!r}")
                 raise ValueError(f"Malformed BRDA line number at {lcov_path}:{line_no}: {line!r}")
             block_id, branch_id, taken_raw = parts[1], parts[2], parts[3]
-            if (
-                not block_id
-                or not branch_id
-                or block_id.strip() != block_id
-                or branch_id.strip() != branch_id
-            ):
+            if not _is_valid_lcov_token(block_id) or not _is_valid_lcov_token(branch_id):
                 raise ValueError(f"Malformed BRDA identifiers at {lcov_path}:{line_no}: {line!r}")
             if taken_raw == "-":
                 taken = 0

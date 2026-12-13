@@ -426,16 +426,34 @@ class CheckCoverageScriptTests(unittest.TestCase):
             ("SF:src/RxDBDotNet/Sample.cs\nDA:1_0,1\nend_of_record\n", "Malformed DA numbers"),
             ("SF:src/RxDBDotNet/Sample.cs\nDA:+10,1\nend_of_record\n", "Malformed DA numbers"),
             ("SF:src/RxDBDotNet/Sample.cs\nDA:١٠,1\nend_of_record\n", "Malformed DA numbers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nDA:10,bad\nend_of_record\n", "Malformed DA numbers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nDA:10,1_0\nend_of_record\n", "Malformed DA numbers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nDA:10,+1\nend_of_record\n", "Malformed DA numbers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nDA:10,١\nend_of_record\n", "Malformed DA numbers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nDA:10,2,\nend_of_record\n", "Malformed DA checksum"),
+            ("SF:src/RxDBDotNet/Sample.cs\nDA:10,2, deadbeef\nend_of_record\n", "Malformed DA checksum"),
+            ("SF:src/RxDBDotNet/Sample.cs\nDA:10,2,dead beef\nend_of_record\n", "Malformed DA checksum"),
             ("SF:src/RxDBDotNet/Sample.cs\nDA:0,1\nend_of_record\n", "Invalid DA values"),
             ("SF:src/RxDBDotNet/Sample.cs\nDA:-1,1\nend_of_record\n", "Invalid DA values"),
             ("SF:src/RxDBDotNet/Sample.cs\nDA:10,-1\nend_of_record\n", "Invalid DA values"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0\nend_of_record\n", "Malformed BRDA record"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0,1,extra\nend_of_record\n", "Malformed BRDA record"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,,0,1\nend_of_record\n", "Malformed BRDA identifiers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10, ,0,1\nend_of_record\n", "Malformed BRDA identifiers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10, 0,0,1\nend_of_record\n", "Malformed BRDA identifiers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0 ,0,1\nend_of_record\n", "Malformed BRDA identifiers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0 1,0,1\nend_of_record\n", "Malformed BRDA identifiers"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,,1\nend_of_record\n", "Malformed BRDA identifiers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0, ,1\nend_of_record\n", "Malformed BRDA identifiers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0, 0,1\nend_of_record\n", "Malformed BRDA identifiers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0 ,1\nend_of_record\n", "Malformed BRDA identifiers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0 1,1\nend_of_record\n", "Malformed BRDA identifiers"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:bad,0,0,1\nend_of_record\n", "Malformed BRDA line number"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:1_0,0,0,1\nend_of_record\n", "Malformed BRDA line number"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:+10,0,0,1\nend_of_record\n", "Malformed BRDA line number"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:١٠,0,0,1\nend_of_record\n", "Malformed BRDA line number"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0,nan\nend_of_record\n", "Malformed BRDA taken count"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0,1_0\nend_of_record\n", "Malformed BRDA taken count"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0,+1\nend_of_record\n", "Malformed BRDA taken count"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0,١\nend_of_record\n", "Malformed BRDA taken count"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0,-1\nend_of_record\n", "Invalid BRDA taken count"),
@@ -532,12 +550,15 @@ class CheckCoverageScriptTests(unittest.TestCase):
             outside_dir = Path(outside_dir_name)
             outside_file = outside_dir / "Outside.cs"
             outside_file.write_text("[assembly: InternalsVisibleTo(\"Tests\")]\n", encoding="utf-8")
+            clean_targets = outside_dir / "Clean.targets"
+            clean_targets.write_text("<Project />\n", encoding="utf-8")
 
             symlink_cases = [
                 ("src_file_symlink", self.repo / "src/RxDBDotNet/Link.cs", outside_file),
                 ("src_broken_symlink", self.repo / "src/RxDBDotNet/Broken.cs", outside_dir / "missing.cs"),
                 ("src_dir_symlink", self.repo / "src/RxDBDotNet/LinkedDir", outside_dir),
                 ("root_props_symlink", self.repo / "Directory.Build.props", outside_file),
+                ("root_targets_symlink", self.repo / "Directory.Build.targets", clean_targets),
             ]
             for label, link_path, target_path in symlink_cases:
                 with self.subTest(symlink_case=label):
@@ -548,6 +569,16 @@ class CheckCoverageScriptTests(unittest.TestCase):
                         self.assertIn("Symlink is not permitted", res.stderr)
                     finally:
                         link_path.unlink()
+
+            clean_outside_repo = outside_dir / "clean-outside-repo"
+            self._seed_clean_src(repo=clean_outside_repo)
+            symlink_src_repo = outside_dir / "symlink-src-repo"
+            symlink_src_repo.mkdir()
+            os.symlink(clean_outside_repo / "src", symlink_src_repo / "src")
+            self._write_lcov(self._perfect_lcov(), repo=symlink_src_repo)
+            res_src_link = self._run_gate(repo=symlink_src_repo)
+            self.assertEqual(res_src_link.returncode, 2, res_src_link.stdout + res_src_link.stderr)
+            self.assertIn("Symlink is not permitted in scanned source tree: src", res_src_link.stderr)
 
             # Symlinks inside ignored build output dirs (obj/bin) remain ignored.
             ignored_link = self.repo / "src/RxDBDotNet/obj/Release/Link.cs"

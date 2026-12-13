@@ -667,6 +667,14 @@ class NuGetLockfileBijectionGuardTests(unittest.TestCase):
                 f"100644 {valid_oid} 0\t./RxDBDotNet.csproj\0".encode("ascii"),
                 "guard-error ./RxDBDotNet.csproj",
             ),
+            (
+                f"100644 {valid_oid} 0\t/abs/RxDBDotNet.csproj\0".encode("ascii"),
+                "guard-error /abs/RxDBDotNet.csproj",
+            ),
+            (
+                f"100644 {valid_oid} 0\tsrc/RxDBDotNet.csproj/\0".encode("ascii"),
+                "guard-error src/RxDBDotNet.csproj/",
+            ),
         ]
 
         with tempfile.TemporaryDirectory() as shim_dir:
@@ -680,7 +688,7 @@ class NuGetLockfileBijectionGuardTests(unittest.TestCase):
                 "from pathlib import Path\n"
                 "args = sys.argv[1:]\n"
                 "if args == ['rev-parse', '--show-toplevel']:\n"
-                f"    sys.stdout.write(Path({str(toplevel_path)!r}).read_text(encoding='utf-8'))\n"
+                f"    sys.stdout.buffer.write(Path({str(toplevel_path)!r}).read_bytes())\n"
                 "    raise SystemExit(0)\n"
                 "if args == ['ls-files', '--stage', '-z']:\n"
                 f"    raw = Path({str(payload_path)!r}).read_bytes()\n"
@@ -730,11 +738,11 @@ class NuGetLockfileBijectionGuardTests(unittest.TestCase):
             self.assertEqual(failed_ls.stdout.strip(), "guard-error .")
             self.assertEqual(failed_ls.stderr, "")
 
-            # Empty or nonexistent rev-parse --show-toplevel output must fail closed.
-            for bad_root in ("\n", f"{self.repo / 'does-not-exist'}\n"):
-                toplevel_path.write_text(bad_root, encoding="utf-8")
+            # Empty, nonexistent, or NUL-containing rev-parse --show-toplevel output must fail closed.
+            for bad_root in (b"\n", f"{self.repo / 'does-not-exist'}\n".encode("utf-8"), f"{self.repo}\0extra\n".encode("utf-8")):
+                toplevel_path.write_bytes(bad_root)
                 bad_root_res = self._run_guard(env=env)
-                self.assertEqual(bad_root_res.returncode, 2)
+                self.assertEqual(bad_root_res.returncode, 2, f"bad_root={bad_root!r} stderr={bad_root_res.stderr!r}")
                 self.assertEqual(bad_root_res.stdout.strip(), "guard-error .")
                 self.assertEqual(bad_root_res.stderr, "")
 

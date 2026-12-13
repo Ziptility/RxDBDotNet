@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -420,17 +421,28 @@ class CheckCoverageScriptTests(unittest.TestCase):
             ("DA:10,1\nend_of_record\n", "unexpected directive outside SF record"),
             ("SF:src/RxDBDotNet/Sample.cs\nDA:10,1\n", "missing final end_of_record"),
             ("SF:src/RxDBDotNet/Sample.cs\nDA:10\nend_of_record\n", "Malformed DA record"),
+            ("SF:src/RxDBDotNet/Sample.cs\nDA:10,1,abc,extra\nend_of_record\n", "Malformed DA record"),
             ("SF:src/RxDBDotNet/Sample.cs\nDA:bad,1\nend_of_record\n", "Malformed DA numbers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nDA:1_0,1\nend_of_record\n", "Malformed DA numbers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nDA:+10,1\nend_of_record\n", "Malformed DA numbers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nDA:١٠,1\nend_of_record\n", "Malformed DA numbers"),
             ("SF:src/RxDBDotNet/Sample.cs\nDA:0,1\nend_of_record\n", "Invalid DA values"),
             ("SF:src/RxDBDotNet/Sample.cs\nDA:-1,1\nend_of_record\n", "Invalid DA values"),
             ("SF:src/RxDBDotNet/Sample.cs\nDA:10,-1\nend_of_record\n", "Invalid DA values"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0\nend_of_record\n", "Malformed BRDA record"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0,1,extra\nend_of_record\n", "Malformed BRDA record"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,,0,1\nend_of_record\n", "Malformed BRDA identifiers"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,,1\nend_of_record\n", "Malformed BRDA identifiers"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:bad,0,0,1\nend_of_record\n", "Malformed BRDA line number"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:1_0,0,0,1\nend_of_record\n", "Malformed BRDA line number"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0,nan\nend_of_record\n", "Malformed BRDA taken count"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0,+1\nend_of_record\n", "Malformed BRDA taken count"),
+            ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0,١\nend_of_record\n", "Malformed BRDA taken count"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:10,0,0,-1\nend_of_record\n", "Invalid BRDA taken count"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:0,0,0,1\nend_of_record\n", "Invalid BRDA line number"),
             ("SF:src/RxDBDotNet/Sample.cs\nBRDA:-2,0,0,-\nend_of_record\n", "Invalid BRDA line number"),
+            ("SF:src/RxDBDotNet/../Outside.cs\nDA:10,1\nend_of_record\n", "Invalid SF path"),
+            ("SF:../src/RxDBDotNet/Sample.cs\nDA:10,1\nend_of_record\n", "Invalid SF path"),
         ]
         for bad_lcov, expected_error in cases:
             with self.subTest(bad_lcov=bad_lcov, expected_error=expected_error):
@@ -438,6 +450,114 @@ class CheckCoverageScriptTests(unittest.TestCase):
                 result = self._run_gate()
                 self.assertEqual(result.returncode, 2, f"Expected exit 2 for bad LCOV: {bad_lcov!r}")
                 self.assertIn(expected_error, result.stderr)
+
+        # Valid 3-field DA record with checksum must still be accepted.
+        self._write_lcov(
+            "SF:src/RxDBDotNet/Sample.cs\n"
+            "DA:10,2,deadbeef\n"
+            "end_of_record\n"
+            "SF:src/RxDBDotNet.SqlServer/SqlSample.cs\n"
+            "DA:20,1,cafebabe\n"
+            "end_of_record\n"
+        )
+        checksum_ok = self._run_gate()
+        self.assertEqual(checksum_ok.returncode, 0, checksum_ok.stderr)
+
+    def test_fails_closed_on_invalid_cli_paths_and_symlinks(self) -> None:
+        lcov_file = self._write_lcov(self._perfect_lcov())
+
+        # Empty or whitespace --repo-root must fail closed instead of falling back to git root.
+        for bad_root in ("", "   "):
+            with self.subTest(bad_root=bad_root):
+                res = subprocess.run(
+                    [sys.executable, "-B", str(SCRIPT_PATH), "--repo-root", bad_root, "--lcov", str(lcov_file)],
+                    cwd=self.repo,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("--repo-root must not be empty", res.stderr)
+
+        # Nonexistent or non-directory --repo-root must fail closed cleanly.
+        not_a_dir = self.repo / "not-a-dir.txt"
+        not_a_dir.write_text("file\n", encoding="utf-8")
+        for bad_root_path in (self.repo / "does-not-exist", not_a_dir):
+            with self.subTest(bad_root_path=bad_root_path):
+                res = subprocess.run(
+                    [sys.executable, "-B", str(SCRIPT_PATH), "--repo-root", str(bad_root_path)],
+                    cwd=self.repo,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("Repository root does not exist or is not a directory", res.stderr)
+
+        # Empty or whitespace --lcov must fail closed.
+        for bad_lcov_arg in ("", "   "):
+            with self.subTest(bad_lcov_arg=bad_lcov_arg):
+                res = self._run_gate("--lcov", bad_lcov_arg)
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("--lcov path must not be empty", res.stderr)
+
+        # Unexpected positional CLI argument must fail closed.
+        extra_arg = self._run_gate("unexpected-positional")
+        self.assertEqual(extra_arg.returncode, 2)
+
+        if os.name == "nt":
+            return
+
+        # Symlinked --lcov (valid or broken) must fail closed.
+        lcov_link = self.repo / "lcov-link.info"
+        os.symlink(lcov_file, lcov_link)
+        try:
+            res_link = self._run_gate("--lcov", str(lcov_link))
+            self.assertEqual(res_link.returncode, 2, res_link.stdout + res_link.stderr)
+            self.assertIn("symlink", res_link.stderr.lower())
+        finally:
+            lcov_link.unlink()
+
+        broken_lcov_link = self.repo / "broken-lcov-link.info"
+        os.symlink(self.repo / "missing.info", broken_lcov_link)
+        try:
+            res_broken = self._run_gate("--lcov", str(broken_lcov_link))
+            self.assertEqual(res_broken.returncode, 2, res_broken.stdout + res_broken.stderr)
+            self.assertIn("symlink", res_broken.stderr.lower())
+        finally:
+            broken_lcov_link.unlink()
+
+        # Symlinks inside src/ (file, broken file, or directory) and root .props must fail closed.
+        with tempfile.TemporaryDirectory() as outside_dir_name:
+            outside_dir = Path(outside_dir_name)
+            outside_file = outside_dir / "Outside.cs"
+            outside_file.write_text("[assembly: InternalsVisibleTo(\"Tests\")]\n", encoding="utf-8")
+
+            symlink_cases = [
+                ("src_file_symlink", self.repo / "src/RxDBDotNet/Link.cs", outside_file),
+                ("src_broken_symlink", self.repo / "src/RxDBDotNet/Broken.cs", outside_dir / "missing.cs"),
+                ("src_dir_symlink", self.repo / "src/RxDBDotNet/LinkedDir", outside_dir),
+                ("root_props_symlink", self.repo / "Directory.Build.props", outside_file),
+            ]
+            for label, link_path, target_path in symlink_cases:
+                with self.subTest(symlink_case=label):
+                    os.symlink(target_path, link_path)
+                    try:
+                        res = self._run_gate()
+                        self.assertEqual(res.returncode, 2, f"{label}: {res.stdout}\n{res.stderr}")
+                        self.assertIn("Symlink is not permitted", res.stderr)
+                    finally:
+                        link_path.unlink()
+
+            # Symlinks inside ignored build output dirs (obj/bin) remain ignored.
+            ignored_link = self.repo / "src/RxDBDotNet/obj/Release/Link.cs"
+            ignored_link.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(outside_file, ignored_link)
+            try:
+                res_ignored = self._run_gate()
+                self.assertEqual(res_ignored.returncode, 0, res_ignored.stderr)
+            finally:
+                shutil.rmtree(self.repo / "src/RxDBDotNet/obj")
 
 
 if __name__ == "__main__":

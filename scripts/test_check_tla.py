@@ -274,11 +274,11 @@ class CheckTlaScriptTests(unittest.TestCase):
     def _run_script(
         self,
         env: dict[str, str],
-        *,
+        *args: str,
         cwd: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [str(self.script_path)],
+            [str(self.script_path), *args],
             cwd=cwd or self.repo,
             env=env,
             capture_output=True,
@@ -385,6 +385,48 @@ class CheckTlaScriptTests(unittest.TestCase):
         self.assertIn("not a regular file", dir_res.stderr)
         self.assertEqual(self._read_jsonl(java_log_dir), [])
         self.assertEqual(self._read_jsonl(curl_log_dir), [])
+
+        # Symlinked TLA2TOOLS_CACHE (valid or broken), whitespace-only, or trailing slash must fail closed.
+        valid_symlink = self.root / "cache-link.jar"
+        os.symlink(cached_jar, valid_symlink)
+        broken_symlink = self.root / "broken-cache-link.jar"
+        os.symlink(self.root / "missing-target.jar", broken_symlink)
+        for label, bad_cache in (
+            ("valid_symlink", str(valid_symlink)),
+            ("broken_symlink", str(broken_symlink)),
+            ("whitespace_only", "   "),
+            ("trailing_slash", f"{self.root / 'new-cache-dir'}/"),
+        ):
+            with self.subTest(bad_cache=label):
+                env_bad, java_log_bad, curl_log_bad = self._build_env(
+                    extra_env={"TLA2TOOLS_CACHE": bad_cache},
+                )
+                bad_res = self._run_script(env_bad)
+                self.assertNotEqual(bad_res.returncode, 0, f"{label}: expected failure")
+                self.assertEqual(self._read_jsonl(java_log_bad), [], label)
+                self.assertEqual(self._read_jsonl(curl_log_bad), [], label)
+
+        env_ws_xdg, java_log_ws_xdg, curl_log_ws_xdg = self._build_env(
+            include_home=False,
+            extra_env={"XDG_CACHE_HOME": "   "},
+        )
+        ws_xdg_res = self._run_script(env_ws_xdg)
+        self.assertNotEqual(ws_xdg_res.returncode, 0)
+        self.assertIn("cache directory must not be empty or whitespace", ws_xdg_res.stderr)
+        self.assertEqual(self._read_jsonl(java_log_ws_xdg), [])
+        self.assertEqual(self._read_jsonl(curl_log_ws_xdg), [])
+
+        # Unexpected CLI arguments must fail closed before invoking java or curl.
+        for bad_arg in ("--help", "Protocol.cfg"):
+            with self.subTest(bad_arg=bad_arg):
+                env_arg, java_log_arg, curl_log_arg = self._build_env(
+                    extra_env={"TLA2TOOLS_CACHE": str(cached_jar)},
+                )
+                arg_res = self._run_script(env_arg, bad_arg)
+                self.assertEqual(arg_res.returncode, 2, arg_res.stderr)
+                self.assertIn("does not accept", arg_res.stderr)
+                self.assertEqual(self._read_jsonl(java_log_arg), [])
+                self.assertEqual(self._read_jsonl(curl_log_arg), [])
 
     def test_download_uses_portable_trailing_x_mktemp_and_cleans_up_on_failure(self) -> None:
         download_dir = self.root / "nested-cache" / "sub"

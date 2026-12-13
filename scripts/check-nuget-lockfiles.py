@@ -125,12 +125,12 @@ def main(argv: list[str] | None = None) -> int:
         return report_error()
 
     normalized_root = strip_single_line_ending(repository_root)
-    if not normalized_root:
+    if not normalized_root or b"\0" in normalized_root:
         return report_error()
 
     try:
         os.chdir(os.fsdecode(normalized_root))
-    except OSError:
+    except (OSError, ValueError):
         return report_error()
 
     entries, error_path = tracked_entries()
@@ -161,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     for raw_path, mode in matched_entries:
         try:
             metadata = os.lstat(os.fsdecode(raw_path))
-        except OSError:
+        except (OSError, ValueError):
             return report_error(raw_path)
         if mode not in REGULAR_GIT_FILE_MODES or not stat.S_ISREG(metadata.st_mode):
             findings.add(("non-regular-file", format_path(raw_path)))

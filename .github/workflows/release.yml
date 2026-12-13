@@ -40,14 +40,23 @@ jobs:
           event_name = os.environ["EVENT_NAME"]
           if event_name == "workflow_dispatch":
               raw_tag = os.environ["INPUT_TAG"]
-          else:
+              if "\r" in raw_tag or "\n" in raw_tag:
+                  raise SystemExit(f"Invalid release tag format (control characters not allowed): {raw_tag!r}")
+              tag = raw_tag.strip()
+          elif event_name == "push":
               ref = os.environ["GITHUB_REF_VALUE"]
               if not ref.startswith("refs/tags/"):
                   raise SystemExit(f"Expected tag ref, got: {ref!r}")
-              raw_tag = ref.removeprefix("refs/tags/")
-          tag = raw_tag.strip()
+              tag = ref.removeprefix("refs/tags/")
+          else:
+              raise SystemExit(f"Unsupported event for release workflow: {event_name!r}")
 
-          if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", tag):
+          if not re.fullmatch(
+              r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+              r"(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+              r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?",
+              tag,
+          ):
               raise SystemExit(f"Invalid release tag format: {tag!r} (expected vMAJOR.MINOR.PATCH[-prerelease])")
 
           version = tag[1:]
@@ -105,8 +114,13 @@ jobs:
           ):
               csproj_path = pathlib.Path(csproj_rel)
               root = ET.parse(csproj_path).getroot()
-              version_el = root.find("./PropertyGroup/Version")
-              csproj_version = version_el.text.strip() if version_el is not None and version_el.text else ""
+              version_els = root.findall("./PropertyGroup/Version")
+              if len(version_els) != 1 or not version_els[0].text or not version_els[0].text.strip():
+                  raise SystemExit(
+                      f"Expected exactly one non-empty <PropertyGroup><Version> element in {csproj_path}, "
+                      f"found {len(version_els)}"
+                  )
+              csproj_version = version_els[0].text.strip()
               if csproj_version != version:
                   raise SystemExit(
                       f"Release tag {tag} (version {version}) does not match "
@@ -115,19 +129,18 @@ jobs:
               print(f"Verified tag {tag} matches {csproj_path} <Version>{csproj_version}</Version>")
 
           changelog_path = pathlib.Path("CHANGELOG.md")
-          if changelog_path.is_file():
-              text = changelog_path.read_text(encoding="utf-8")
-              pattern = re.compile(
-                  rf"^##[ \t]+(?:\[v?{re.escape(version)}\](?:[ \t(—–-]|$)|v?{re.escape(version)}(?:[ \t—–]|$))",
-                  re.MULTILINE,
+          if changelog_path.is_symlink() or not changelog_path.is_file():
+              raise SystemExit("CHANGELOG.md is missing or not a regular file")
+          text = changelog_path.read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"^##[ \t]+(?:\[v?{re.escape(version)}\](?:[ \t(—–-]|$)|v?{re.escape(version)}(?:[ \t—–]|$))",
+              re.MULTILINE,
+          )
+          if not pattern.search(text):
+              raise SystemExit(
+                  f"CHANGELOG.md has no section heading for version {version}"
               )
-              if not pattern.search(text):
-                  raise SystemExit(
-                      f"CHANGELOG.md exists but has no section heading for version {version}"
-                  )
-              print(f"Verified CHANGELOG.md contains section for {version}")
-          else:
-              print("CHANGELOG.md not present; skipping changelog section check")
+          print(f"Verified CHANGELOG.md contains section for {version}")
           PY
 
       - name: Setup .NET

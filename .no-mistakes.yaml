@@ -10,15 +10,69 @@ commands:
       PATH="$HOME/.dotnet:$PATH"
       export PATH
     fi
+    if ! command -v shellcheck >/dev/null 2>&1; then
+      if [ -x /opt/homebrew/bin/shellcheck ]; then
+        PATH="/opt/homebrew/bin:$PATH"
+        export PATH
+      elif [ -x /usr/local/bin/shellcheck ]; then
+        PATH="/usr/local/bin:$PATH"
+        export PATH
+      else
+        echo "lint-error: shellcheck is required to lint scripts/check_tla.sh" >&2
+        exit 1
+      fi
+    fi
+    pack_dir=""
+    cleanup_pack_dir() {
+      if [ -n "$pack_dir" ]; then
+        rm -rf -- "$pack_dir"
+      fi
+    }
+    trap cleanup_pack_dir EXIT
+    trap 'cleanup_pack_dir; exit 130' INT
+    trap 'cleanup_pack_dir; exit 143' TERM
     python3 -B -m unittest scripts/test_check_nuget_lockfiles.py
     python3 -B scripts/check-nuget-lockfiles.py
     python3 -B -m unittest scripts/test_check_tracked_secrets.py
     python3 -B scripts/check-tracked-secrets.py
+    python3 -B -m unittest scripts/test_check_coverage.py
+    shellcheck scripts/check_tla.sh
+    python3 -B -m unittest scripts/test_check_tla.py
     dotnet restore --locked-mode
     dotnet build --configuration Release --no-restore
+    tmp_base="${TMPDIR:-/tmp}"
+    pack_dir="$(mktemp -d "${tmp_base%/}/rxdbdotnet-pack.XXXXXX")"
+    dotnet pack ./src/RxDBDotNet/RxDBDotNet.csproj --configuration Release --no-build --no-restore --output "$pack_dir"
+    dotnet pack ./src/RxDBDotNet.SqlServer/RxDBDotNet.SqlServer.csproj --configuration Release --no-build --no-restore --output "$pack_dir"
     if git diff --quiet --ignore-cr-at-eol -- tests/RxDBDotNet.Tests/Model/GraphQLTestModel.cs; then
       git checkout -- tests/RxDBDotNet.Tests/Model/GraphQLTestModel.cs
     fi
+
+# Globs follow no-mistakes ignore_patterns matching: trailing "/**" matches an
+# entire subtree recursively, while any other slash pattern uses path.Match
+# (where "*" never crosses "/"). Use "src/**" rather than "src/**/*.cs" so
+# nested files under src/RxDBDotNet/*/*.cs and src/RxDBDotNet.SqlServer/*.cs
+# are always matched.
+review:
+  path_instructions:
+    - path: "src/**"
+      instructions: |
+        Validate all public C# API, GraphQL resolver, scalar, interceptor, configuration, and SQL Server provider inputs fail-closed (null/range/format checks, non-null push payload arrays, and 7-digit ReplicationCheckpointDateTime with legacy 3-digit input compatibility).
+        Preserve protocol and security invariants: enforce Operation.Read before reading stored state or returning early on push batches, authorize every required write operation (Create/Update/Delete) upfront before mutating state, evaluate every matching PolicyRequirement, overwrite client UpdatedAt server-side, never mutate shared broadcast DocumentPullBulk batches during topic filtering, never use constructor injection on Hot Chocolate v13 resolvers, and preserve rowversion OCC and RCSI MIN_ACTIVE_ROWVERSION() visibility in RxDBDotNet.SqlServer.
+        Maintain net8.0 and Hot Chocolate 13.x compatibility, 100.00% line and branch coverage via public APIs only, zero InternalsVisibleTo, and zero ExcludeFromCodeCoverage under src/.
+    - path: "scripts/*.py"
+      instructions: |
+        Audit every CLI argument, environment variable, filesystem path, LCOV record, and Git output parser for fail-closed boundary validation: reject empty/whitespace or unexpected CLI arguments, nonexistent/non-directory roots, path traversal (..), non-canonical/empty path segments, embedded NUL bytes, symlinks or non-regular files where regular files are required, truncated NUL-delimited streams, and malformed numeric or record fields.
+        Ensure failure paths exit with deterministic non-zero codes without unhandled tracebacks and never disclose secret values in findings or diagnostics.
+        Pair every added or tightened guard with targeted negative subprocess tests in the matching scripts/test_*.py suite.
+    - path: "scripts/*.sh"
+      instructions: |
+        Verify strict shell options (set -euo pipefail), zero shellcheck warnings, explicit rejection of unexpected CLI arguments, fail-closed checks on missing/invalid/symlink cache or config paths, SHA-256 verification before execution, and signal-safe cleanup of temporary files and directories.
+        Pair every boundary guard with deterministic negative subprocess tests in scripts/test_check_tla.py.
+    - path: ".github/workflows/*.yml"
+      instructions: |
+        Validate all workflow inputs, Git refs, and release tags fail-closed via env bindings (never interpolating untrusted expressions directly into run: scripts) using strict ASCII SemVer 2.0.0 patterns before actions/checkout, GITHUB_OUTPUT writes, or publish commands.
+        Enforce full-SHA pinned third-party actions, minimal job-level permissions, persist-credentials: false, explicit event checks, and strict single-element csproj Version and CHANGELOG.md validation.
 
 verify:
   tests_as_evidence:

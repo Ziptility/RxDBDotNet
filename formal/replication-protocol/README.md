@@ -92,4 +92,4 @@ The script automatically downloads `tlaplus/tlaplus` `v1.7.4` `tla2tools.jar` in
 
 Optional environment variable:
 
-- `TLA2TOOLS_CACHE`: Override the default cached jar file path (still SHA-256 verified fail-closed against `v1.7.4`).
+- `TLA2TOOLS_CACHE`: Override the default cached jar path with a non-symlink regular file path (still SHA-256 verified fail-closed against `v1.7.4`).

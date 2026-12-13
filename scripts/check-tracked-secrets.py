@@ -258,11 +258,22 @@ def report_error(raw_path: bytes = b".") -> int:
     return 2
 
 
+def strip_single_line_ending(raw: bytes) -> bytes:
+    if raw.endswith(b"\r\n"):
+        return raw[:-2]
+    if raw.endswith(b"\n"):
+        return raw[:-1]
+    return raw
+
+
 def selected_paths() -> list[bytes] | None:
     tracked = run_git("ls-files", "-z")
-    if tracked is None:
+    if tracked is None or not tracked or not tracked.endswith(b"\0"):
         return None
-    return sorted({path for path in tracked.split(b"\0") if path})
+    records = tracked[:-1].split(b"\0")
+    if any(not record for record in records):
+        return None
+    return sorted(set(records))
 
 
 def read_selected_file(raw_path: bytes) -> tuple[bytes, bool] | None:
@@ -277,8 +288,11 @@ def read_selected_file(raw_path: bytes) -> tuple[bytes, bool] | None:
         if metadata.st_size > MAX_SELECTED_FILE_BYTES:
             return None
         with open(raw_path, "rb") as selected_file:
-            return selected_file.read(), True
-    except OSError:
+            data = selected_file.read(MAX_SELECTED_FILE_BYTES + 1)
+        if len(data) > MAX_SELECTED_FILE_BYTES:
+            return None
+        return data, True
+    except (OSError, ValueError):
         return None
 
 
@@ -291,13 +305,13 @@ def main(argv: list[str] | None = None) -> int:
     if repository_root is None:
         return report_error()
 
-    normalized_root = repository_root.rstrip(b"\r\n")
-    if not normalized_root:
+    normalized_root = strip_single_line_ending(repository_root)
+    if not normalized_root or b"\0" in normalized_root:
         return report_error()
 
     try:
         os.chdir(os.fsdecode(normalized_root))
-    except OSError:
+    except (OSError, ValueError):
         return report_error()
 
     paths = selected_paths()
@@ -306,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
 
     findings: set[tuple[str, str]] = set()
     for raw_path in paths:
-        if raw_path.startswith(b"/") or b".." in raw_path.split(b"/"):
+        if any(segment in (b"", b".", b"..") for segment in raw_path.split(b"/")):
             return report_error(raw_path)
 
         selected = read_selected_file(raw_path)

@@ -105,6 +105,7 @@ class TrackedSecretsScannerTests(unittest.TestCase):
         tracked_paths: list[bytes],
         *,
         toplevel_output: bytes | None = None,
+        ls_files_output: bytes | None = None,
         ls_files_returncode: int = 0,
     ) -> subprocess.CompletedProcess[str]:
         raw_toplevel = (
@@ -112,21 +113,25 @@ class TrackedSecretsScannerTests(unittest.TestCase):
             if toplevel_output is None
             else toplevel_output
         )
+        raw_ls_files = (
+            (b"\0".join(tracked_paths) + b"\0" if tracked_paths else b"")
+            if ls_files_output is None
+            else ls_files_output
+        )
         with tempfile.TemporaryDirectory() as shim_dir_name:
             shim_dir = Path(shim_dir_name)
             helper = shim_dir / "fake_git.py"
             helper.write_text(
                 "import sys\n"
                 f"TOPLEVEL = {raw_toplevel!r}\n"
-                f"PATHS = {tracked_paths!r}\n"
+                f"LS_FILES = {raw_ls_files!r}\n"
                 f"LS_FILES_RC = {ls_files_returncode!r}\n"
                 "args = sys.argv[1:]\n"
                 "if args == ['rev-parse', '--show-toplevel']:\n"
                 "    sys.stdout.buffer.write(TOPLEVEL)\n"
                 "    raise SystemExit(0)\n"
                 "if args == ['ls-files', '-z']:\n"
-                "    if PATHS:\n"
-                "        sys.stdout.buffer.write(b'\\0'.join(PATHS) + b'\\0')\n"
+                "    sys.stdout.buffer.write(LS_FILES)\n"
                 "    raise SystemExit(LS_FILES_RC)\n"
                 "raise SystemExit(1)\n",
                 encoding="utf-8",
@@ -820,7 +825,7 @@ class TrackedSecretsScannerTests(unittest.TestCase):
         finally:
             self._git("rm", "--quiet", "--force", "oversized.dat")
 
-        for extra_arg in ("--unsupported", "--include-untracked"):
+        for extra_arg in ("--help", "--unsupported", "--include-untracked", "check-tracked-secrets.py"):
             bad_arg = self._run_scanner(extra_arg)
             self.assertEqual(bad_arg.returncode, 2)
             self.assertEqual(bad_arg.stdout.strip(), "scanner-error .")
@@ -891,19 +896,123 @@ class TrackedSecretsScannerTests(unittest.TestCase):
             self.assertEqual(failed_ls_result.stdout.strip(), "scanner-error .")
             self.assertEqual(failed_ls_result.stderr, "")
 
+            clean_crlf_result = self._run_scanner_with_fake_git(
+                inner_repo,
+                [b"clean.txt"],
+                toplevel_output=os.fsencode(str(inner_repo)) + b"\r\n",
+            )
+            self.assertEqual(clean_crlf_result.returncode, 0)
+            self.assertEqual(clean_crlf_result.stdout.strip(), "No tracked secret patterns found.")
+            self.assertEqual(clean_crlf_result.stderr, "")
+
             for bad_toplevel in (
                 b"",
                 b"\n",
                 os.fsencode(str(inner_repo / "does-not-exist")) + b"\n",
+                os.fsencode(str(inner_repo)) + b"\n\n",
+                os.fsencode(str(inner_repo)) + b"\r\n\r\n",
+                os.fsencode(str(inner_repo)) + b"\x00extra\n",
             ):
                 bad_root_result = self._run_scanner_with_fake_git(
                     inner_repo,
                     [b"clean.txt"],
                     toplevel_output=bad_toplevel,
                 )
-                self.assertEqual(bad_root_result.returncode, 2)
+                self.assertEqual(bad_root_result.returncode, 2, f"bad_toplevel={bad_toplevel!r} stderr={bad_root_result.stderr!r}")
                 self.assertEqual(bad_root_result.stdout.strip(), "scanner-error .")
                 self.assertEqual(bad_root_result.stderr, "")
+
+            toplevel_bytes = os.fsencode(str(inner_repo)) + b"\n"
+            for target_name, byte_size, expected_rc, expected_out in (
+                (b"growing.dat", 25 * 1024 * 1024 + 1, 2, "scanner-error growing.dat"),
+                (b"exact-limit.dat", 25 * 1024 * 1024, 0, "No tracked secret patterns found."),
+            ):
+                ls_files_bytes = target_name + b"\0"
+                target_file = inner_repo / target_name.decode("ascii")
+                with open(target_file, "wb") as handle:
+                    handle.truncate(byte_size)
+                try:
+                    with tempfile.TemporaryDirectory() as post_read_shim_dir:
+                        shim_dir = Path(post_read_shim_dir)
+                        helper = shim_dir / "fake_git.py"
+                        helper.write_text(
+                            "import sys\n"
+                            f"TOPLEVEL = {toplevel_bytes!r}\n"
+                            f"LS_FILES = {ls_files_bytes!r}\n"
+                            "args = sys.argv[1:]\n"
+                            "if args == ['rev-parse', '--show-toplevel']:\n"
+                            "    sys.stdout.buffer.write(TOPLEVEL)\n"
+                            "    raise SystemExit(0)\n"
+                            "if args == ['ls-files', '-z']:\n"
+                            "    sys.stdout.buffer.write(LS_FILES)\n"
+                            "    raise SystemExit(0)\n"
+                            "raise SystemExit(1)\n",
+                            encoding="utf-8",
+                        )
+                        wrapper = shim_dir / "git"
+                        wrapper.write_text(
+                            "#!/bin/sh\n"
+                            f"exec {shlex.quote(sys.executable)} -B {shlex.quote(str(helper))} \"$@\"\n",
+                            encoding="utf-8",
+                        )
+                        wrapper.chmod(0o755)
+                        runner_script = (
+                            "import importlib.util, os, stat, sys\n"
+                            f"spec = importlib.util.spec_from_file_location('scanner', {str(SCANNER_PATH)!r})\n"
+                            "module = importlib.util.module_from_spec(spec)\n"
+                            "sys.modules['scanner'] = module\n"
+                            "spec.loader.exec_module(module)\n"
+                            "real_lstat = os.lstat\n"
+                            f"target = {target_name!r}\n"
+                            "def stale_lstat(path, *args, **kwargs):\n"
+                            "    st = real_lstat(path, *args, **kwargs)\n"
+                            "    if path in (target, os.fsdecode(target)):\n"
+                            "        fields = list(st)\n"
+                            "        fields[stat.ST_SIZE] = 0\n"
+                            "        return os.stat_result(fields)\n"
+                            "    return st\n"
+                            "os.lstat = stale_lstat\n"
+                            "raise SystemExit(module.main([]))\n"
+                        )
+                        post_read_res = subprocess.run(
+                            [sys.executable, "-B", "-c", runner_script],
+                            cwd=inner_repo,
+                            env=_isolated_git_env({"PATH": str(shim_dir)}),
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertEqual(
+                            post_read_res.returncode,
+                            expected_rc,
+                            f"{target_name!r}: stdout={post_read_res.stdout!r} stderr={post_read_res.stderr!r}",
+                        )
+                        self.assertEqual(post_read_res.stdout.strip(), expected_out)
+                        self.assertEqual(post_read_res.stderr, "")
+                finally:
+                    target_file.unlink()
+
+            for bad_ls_payload in (
+                b"clean.txt",
+                b"clean.txt\0\0",
+                b"\0clean.txt\0",
+            ):
+                bad_ls_result = self._run_scanner_with_fake_git(
+                    inner_repo,
+                    [],
+                    ls_files_output=bad_ls_payload,
+                )
+                self.assertEqual(bad_ls_result.returncode, 2, f"payload={bad_ls_payload!r}")
+                self.assertEqual(bad_ls_result.stdout.strip(), "scanner-error .")
+                self.assertEqual(bad_ls_result.stderr, "")
+
+            (inner_repo / "dir").mkdir()
+            (inner_repo / "dir" / "clean.txt").write_text("safe content", encoding="utf-8")
+            for non_canonical in (b"./clean.txt", b"dir//clean.txt", b"dir/"):
+                non_canon_res = self._run_scanner_with_fake_git(inner_repo, [non_canonical])
+                self.assertEqual(non_canon_res.returncode, 2, f"path={non_canonical!r}")
+                self.assertEqual(non_canon_res.stdout.strip(), f"scanner-error {non_canonical.decode('ascii')}")
+                self.assertEqual(non_canon_res.stderr, "")
 
             abs_result = self._run_scanner_with_fake_git(
                 inner_repo,

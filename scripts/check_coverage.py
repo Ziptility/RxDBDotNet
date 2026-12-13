@@ -22,6 +22,18 @@ FORBIDDEN_SRC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("ExcludeFromCodeCoverage", re.compile(r"ExcludeFromCodeCoverage", re.IGNORECASE)),
 )
 IGNORED_SRC_DIRS = frozenset({"bin", "obj"})
+_ASCII_UINT_RE = re.compile(r"^[0-9]+$")
+_ASCII_NEG_INT_RE = re.compile(r"^-[0-9]+$")
+
+
+def _parse_ascii_uint(raw: str) -> int | None:
+    if not _ASCII_UINT_RE.fullmatch(raw):
+        return None
+    return int(raw)
+
+
+def _is_valid_lcov_token(raw: str) -> bool:
+    return bool(raw) and not any(ch.isspace() for ch in raw)
 
 
 @dataclass
@@ -53,6 +65,8 @@ def _find_repo_root() -> Path:
 def normalize_source_path(raw_sf: str, repo_root: Path | None = None) -> str:
     """Normalize SourceLink URLs, OS paths, or relative paths to canonical 'src/...' POSIX form."""
     path = raw_sf.strip().replace("\\", "/")
+    if ".." in path.split("/"):
+        raise ValueError(f"Invalid SF path (path traversal is not permitted): {raw_sf!r}")
     while path.startswith("./"):
         path = path[2:]
 
@@ -75,6 +89,8 @@ def normalize_source_path(raw_sf: str, repo_root: Path | None = None) -> str:
 
 
 def parse_lcov(lcov_path: Path, repo_root: Path | None = None) -> list[FileCoverage]:
+    if lcov_path.is_symlink():
+        raise ValueError(f"Coverage report must not be a symlink: {lcov_path}")
     if not lcov_path.is_file():
         raise ValueError(f"Coverage report does not exist or is not a regular file: {lcov_path}")
 
@@ -122,17 +138,18 @@ def parse_lcov(lcov_path: Path, repo_root: Path | None = None) -> list[FileCover
 
         if line.startswith("DA:"):
             parts = line[3:].split(",")
-            if len(parts) < 2:
+            if len(parts) not in (2, 3):
                 raise ValueError(f"Malformed DA record at {lcov_path}:{line_no}: {line!r}")
-            try:
-                src_line = int(parts[0])
-                hits = int(parts[1])
-            except ValueError as exc:
-                raise ValueError(
-                    f"Malformed DA numbers at {lcov_path}:{line_no}: {line!r}"
-                ) from exc
-            if src_line <= 0 or hits < 0:
+            src_line = _parse_ascii_uint(parts[0])
+            hits = _parse_ascii_uint(parts[1])
+            if src_line is None or hits is None:
+                if _ASCII_NEG_INT_RE.fullmatch(parts[0]) or _ASCII_NEG_INT_RE.fullmatch(parts[1]):
+                    raise ValueError(f"Invalid DA values at {lcov_path}:{line_no}: {line!r}")
+                raise ValueError(f"Malformed DA numbers at {lcov_path}:{line_no}: {line!r}")
+            if src_line <= 0:
                 raise ValueError(f"Invalid DA values at {lcov_path}:{line_no}: {line!r}")
+            if len(parts) == 3 and not _is_valid_lcov_token(parts[2]):
+                raise ValueError(f"Malformed DA checksum at {lcov_path}:{line_no}: {line!r}")
             current.lines[src_line] = current.lines.get(src_line, 0) + hits
             continue
 
@@ -140,24 +157,25 @@ def parse_lcov(lcov_path: Path, repo_root: Path | None = None) -> list[FileCover
             parts = line[5:].split(",")
             if len(parts) != 4:
                 raise ValueError(f"Malformed BRDA record at {lcov_path}:{line_no}: {line!r}")
-            try:
-                src_line = int(parts[0])
-            except ValueError as exc:
-                raise ValueError(
-                    f"Malformed BRDA line number at {lcov_path}:{line_no}: {line!r}"
-                ) from exc
+            src_line = _parse_ascii_uint(parts[0])
+            if src_line is None:
+                if _ASCII_NEG_INT_RE.fullmatch(parts[0]):
+                    raise ValueError(f"Invalid BRDA line number at {lcov_path}:{line_no}: {line!r}")
+                raise ValueError(f"Malformed BRDA line number at {lcov_path}:{line_no}: {line!r}")
             block_id, branch_id, taken_raw = parts[1], parts[2], parts[3]
+            if not _is_valid_lcov_token(block_id) or not _is_valid_lcov_token(branch_id):
+                raise ValueError(f"Malformed BRDA identifiers at {lcov_path}:{line_no}: {line!r}")
             if taken_raw == "-":
                 taken = 0
             else:
-                try:
-                    taken = int(taken_raw)
-                except ValueError as exc:
+                parsed_taken = _parse_ascii_uint(taken_raw)
+                if parsed_taken is None:
+                    if _ASCII_NEG_INT_RE.fullmatch(taken_raw):
+                        raise ValueError(f"Invalid BRDA taken count at {lcov_path}:{line_no}: {line!r}")
                     raise ValueError(
                         f"Malformed BRDA taken count at {lcov_path}:{line_no}: {line!r}"
-                    ) from exc
-                if taken < 0:
-                    raise ValueError(f"Invalid BRDA taken count at {lcov_path}:{line_no}: {line!r}")
+                    )
+                taken = parsed_taken
             if src_line <= 0:
                 raise ValueError(f"Invalid BRDA line number at {lcov_path}:{line_no}: {line!r}")
             current.branches.append((src_line, block_id, branch_id, taken))
@@ -191,23 +209,32 @@ def parse_lcov(lcov_path: Path, repo_root: Path | None = None) -> list[FileCover
 
 def scan_forbidden_src_attributes(repo_root: Path) -> list[str]:
     src_dir = repo_root / "src"
+    if src_dir.is_symlink():
+        raise ValueError("Symlink is not permitted in scanned source tree: src")
     if not src_dir.is_dir():
         raise ValueError(f"Source directory does not exist: {src_dir}")
 
     candidate_files: list[tuple[Path, str]] = []
     for root_file in sorted(repo_root.iterdir()):
-        if root_file.is_file() and root_file.suffix.lower() in {".props", ".targets"}:
+        if root_file.suffix.lower() not in {".props", ".targets"}:
+            continue
+        if root_file.is_symlink():
+            raise ValueError(f"Symlink is not permitted in scanned source tree: {root_file.name}")
+        if root_file.is_file():
             candidate_files.append((root_file, root_file.name))
 
     for path in sorted(src_dir.rglob("*")):
-        if not path.is_file():
-            continue
         rel_parts = path.relative_to(src_dir).parts
         if any(part in IGNORED_SRC_DIRS for part in rel_parts):
             continue
+        rel_posix = Path("src", *rel_parts).as_posix()
+        if path.is_symlink():
+            raise ValueError(f"Symlink is not permitted in scanned source tree: {rel_posix}")
+        if not path.is_file():
+            continue
         if path.suffix.lower() not in {".cs", ".csproj", ".props", ".targets"}:
             continue
-        candidate_files.append((path, Path("src", *rel_parts).as_posix()))
+        candidate_files.append((path, rel_posix))
 
     violations: list[str] = []
     for path, rel_posix in candidate_files:
@@ -221,6 +248,8 @@ def scan_forbidden_src_attributes(repo_root: Path) -> list[str]:
 
 def resolve_lcov_path(repo_root: Path, explicit_lcov: str | None) -> Path:
     if explicit_lcov is not None:
+        if not explicit_lcov.strip():
+            raise ValueError("--lcov path must not be empty")
         candidate = Path(explicit_lcov)
         if not candidate.is_absolute():
             candidate = repo_root / candidate
@@ -320,7 +349,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        repo_root_arg = Path(args.repo_root) if args.repo_root else _find_repo_root()
+        if args.repo_root is not None:
+            if not args.repo_root.strip():
+                raise ValueError("--repo-root must not be empty")
+            repo_root_arg = Path(args.repo_root)
+        else:
+            repo_root_arg = _find_repo_root()
+        if not repo_root_arg.is_dir():
+            raise ValueError(f"Repository root does not exist or is not a directory: {repo_root_arg}")
         repo_root = repo_root_arg.resolve()
         lcov_path = resolve_lcov_path(repo_root, args.lcov)
         records = parse_lcov(lcov_path, repo_root=repo_root_arg)

@@ -31,10 +31,34 @@ jobs:
     timeout-minutes: 20
 
     steps:
+      - name: Validate checkout target
+        id: checkout-target
+        env:
+          CHECKOUT_INPUT: ${{ inputs.ref || '' }}
+        run: |
+          python3 -I - <<'PY'
+          import os, re
+
+          target = os.environ.get("CHECKOUT_INPUT", "")
+          if target and not re.fullmatch(
+              r"refs/tags/v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+              r"(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+              r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?",
+              target,
+          ):
+              raise SystemExit(
+                  f"Unsupported checkout target for build-and-test-pr: {target!r} "
+                  "(expected empty or refs/tags/vMAJOR.MINOR.PATCH[-prerelease])"
+              )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"target={target}\n")
+          PY
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || '' }}
+          ref: ${{ steps.checkout-target.outputs.target }}
           persist-credentials: false
 
       - name: Test NuGet lockfile bijection guard
@@ -135,7 +159,9 @@ jobs:
 
           target = os.environ.get("CHECKOUT_INPUT", "")
           if target and not re.fullmatch(
-              r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",
+              r"refs/tags/v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+              r"(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+              r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?",
               target,
           ):
               raise SystemExit(

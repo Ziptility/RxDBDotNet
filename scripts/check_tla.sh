@@ -81,20 +81,30 @@ resolve_tla_jar() {
     local jar_path
     if [[ -n "${TLA2TOOLS_CACHE:-}" ]]; then
         jar_path="$TLA2TOOLS_CACHE"
+        if [[ -z "${jar_path//[[:space:]]/}" || "$jar_path" == */ ]]; then
+            echo "Error: TLA2TOOLS_CACHE must be a non-empty regular file path: ${jar_path}" >&2
+            return 1
+        fi
     else
         local cache_root
+        local cache_suffix=""
         if [[ -n "${XDG_CACHE_HOME:-}" ]]; then
             cache_root="$XDG_CACHE_HOME"
         elif [[ -n "${HOME:-}" ]]; then
-            cache_root="${HOME}/.cache"
+            cache_root="$HOME"
+            cache_suffix="/.cache"
         else
             echo "Error: TLA2TOOLS_CACHE, XDG_CACHE_HOME, or HOME must be set" >&2
             return 1
         fi
-        jar_path="${cache_root}/rxdbdotnet/tla2tools-${TLA_VERSION}.jar"
+        if [[ -z "${cache_root//[[:space:]]/}" ]]; then
+            echo "Error: cache directory must not be empty or whitespace" >&2
+            return 1
+        fi
+        jar_path="${cache_root%/}${cache_suffix}/rxdbdotnet/tla2tools-${TLA_VERSION}.jar"
     fi
 
-    if [[ -e "$jar_path" && ! -f "$jar_path" ]]; then
+    if [[ -L "$jar_path" || ( -e "$jar_path" && ! -f "$jar_path" ) ]]; then
         echo "Error: TLA2TOOLS_CACHE path exists and is not a regular file: ${jar_path}" >&2
         return 1
     fi
@@ -151,6 +161,11 @@ resolve_tla_jar() {
     TMP_DOWNLOAD_JAR=""
     TLA_JAR="$jar_path"
 }
+
+if [[ $# -ne 0 ]]; then
+    echo "Error: check_tla.sh does not accept command-line arguments (got $#)" >&2
+    exit 2
+fi
 
 if ! command -v java >/dev/null 2>&1; then
     echo "Error: java (JDK 17+) is required to run TLC" >&2

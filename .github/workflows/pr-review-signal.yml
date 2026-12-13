@@ -1,30 +1,50 @@
-name: PR Review Signal
+name: PR Signal
 
-# Zero-privilege signal workflow triggered on pull_request_review.
-# GitHub forces GITHUB_TOKEN to read-only on pull_request_review for fork PRs,
-# so this workflow performs no check-run writes and never checks out code.
-# When a decisive maintainer review is submitted or dismissed, its completion
-# triggers triage-and-review-gate.yml via workflow_run on the trusted default
-# branch to re-evaluate live PR reviews and publish the external-pr-approval
-# check run.
+# Zero-privilege signal workflow triggered on pull_request and pull_request_review.
+# GitHub restricts pull_request_target by default on public repositories and forces
+# GITHUB_TOKEN to read-only on fork PR events, so this workflow performs no writes
+# and never checks out repository code. Its completion triggers
+# triage-and-review-gate.yml via workflow_run on the trusted default branch to
+# assign the maintainer, request review when needed, and publish the
+# external-pr-approval check run from live GitHub API state.
 on:
+  pull_request:
+    types: [opened, synchronize, reopened]
   pull_request_review:
     types: [submitted, dismissed]
 
 concurrency:
-  group: pr-review-signal-${{ github.event.pull_request.number }}
+  group: >-
+    ${{
+      (
+        (
+          github.event_name == 'pull_request' ||
+          (
+            github.event_name == 'pull_request_review' &&
+            (github.event.action == 'dismissed' || github.event.review.state != 'commented') &&
+            github.event.review.user.login == 'richardzip'
+          )
+        ) &&
+        format('pr-signal-{0}-{1}', github.event_name, github.event.pull_request.number)
+      ) ||
+      format('pr-signal-skipped-{0}', github.run_id)
+    }}
   cancel-in-progress: false
 
 permissions: {}
 
 jobs:
-  signal-pr-review:
-    name: signal-pr-review
+  signal-pr-event:
+    name: signal-pr-event
     if: >-
-      (github.event.action == 'dismissed' || github.event.review.state != 'commented') &&
-      github.event.review.user.login == 'richardzip'
+      github.event_name == 'pull_request' ||
+      (
+        github.event_name == 'pull_request_review' &&
+        (github.event.action == 'dismissed' || github.event.review.state != 'commented') &&
+        github.event.review.user.login == 'richardzip'
+      )
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Record decisive maintainer review event
-        run: echo "Maintainer PR review event observed."
+      - name: Record pull request signal event
+        run: echo "Pull request signal event observed."

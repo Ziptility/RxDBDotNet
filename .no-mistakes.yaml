@@ -22,6 +22,21 @@ commands:
         exit 1
       fi
     fi
+    if ! command -v node >/dev/null 2>&1; then
+      if [ -x "$HOME/.volta/bin/node" ]; then
+        PATH="$HOME/.volta/bin${PATH:+:$PATH}"
+        export PATH
+      elif [ -x /opt/homebrew/bin/node ]; then
+        PATH="${PATH:+$PATH:}/opt/homebrew/bin"
+        export PATH
+      elif [ -x /usr/local/bin/node ]; then
+        PATH="${PATH:+$PATH:}/usr/local/bin"
+        export PATH
+      else
+        echo "lint-error: node is required to run scripts/test_triage_workflow.py" >&2
+        exit 1
+      fi
+    fi
     pack_dir=""
     cleanup_pack_dir() {
       if [ -n "$pack_dir" ]; then
@@ -36,6 +51,7 @@ commands:
     python3 -B -m unittest scripts/test_check_tracked_secrets.py
     python3 -B scripts/check-tracked-secrets.py
     python3 -B -m unittest scripts/test_check_coverage.py
+    python3 -B -m unittest scripts/test_triage_workflow.py
     shellcheck scripts/check_tla.sh
     python3 -B -m unittest scripts/test_check_tla.py
     dotnet restore --locked-mode

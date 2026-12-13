@@ -1,0 +1,357 @@
+name: Triage and External PR Approval Gate
+
+# Runs strictly from the trusted default branch without checking out repository
+# code and with zero untrusted expression interpolation in script blocks.
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["PR Review Signal"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pull_number:
+        description: 'Optional pull request number to re-evaluate (leave blank for all open PRs)'
+        required: false
+        type: string
+        default: ''
+
+concurrency:
+  group: >-
+    triage-and-review-gate-${{
+      github.event.pull_request.head.sha ||
+      github.event.workflow_run.head_sha ||
+      github.event.issue.number ||
+      inputs.pull_number ||
+      github.run_id
+    }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  auto-assign:
+    name: auto-assign
+    if: >-
+      github.event_name == 'issues' ||
+      (
+        github.event_name == 'pull_request_target' &&
+        (github.event.action == 'opened' || github.event.action == 'reopened')
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Assign maintainer and request review for non-maintainer PRs
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const MAINTAINER = 'richardzip';
+            const { owner, repo } = context.repo;
+            const issueNumber =
+              context.payload.pull_request?.number ??
+              context.payload.issue?.number ??
+              context.issue?.number;
+
+            if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+              core.info('No valid issue or pull request number in event payload; skipping.');
+              return;
+            }
+
+            await github.rest.issues.addAssignees({
+              owner,
+              repo,
+              issue_number: issueNumber,
+              assignees: [MAINTAINER],
+            });
+            core.info(`Assigned @${MAINTAINER} to #${issueNumber}.`);
+
+            if (context.eventName !== 'pull_request_target') {
+              return;
+            }
+
+            const { data: livePr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: issueNumber,
+            });
+
+            if (livePr.state !== 'open') {
+              core.info(`PR #${issueNumber} is ${livePr.state}; skipping review request.`);
+              return;
+            }
+
+            const authorLogin = livePr.user?.login?.toLowerCase() ?? '';
+            if (authorLogin === MAINTAINER) {
+              core.info(`Skipping review request for maintainer PR #${issueNumber}.`);
+              return;
+            }
+
+            const alreadyRequested =
+              Array.isArray(livePr.requested_reviewers) &&
+              livePr.requested_reviewers.some(
+                (reviewer) => reviewer?.login?.toLowerCase() === MAINTAINER,
+              );
+            if (alreadyRequested) {
+              core.info(`@${MAINTAINER} is already a requested reviewer on PR #${issueNumber}.`);
+              return;
+            }
+
+            await github.rest.pulls.requestReviewers({
+              owner,
+              repo,
+              pull_number: issueNumber,
+              reviewers: [MAINTAINER],
+            });
+            core.info(`Requested review from @${MAINTAINER} on PR #${issueNumber}.`);
+
+  evaluate-external-pr-approval:
+    name: evaluate-external-pr-approval
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request_review' &&
+        github.event.workflow_run.conclusion != 'skipped'
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+      checks: write
+    steps:
+      - name: Evaluate external PR approval and publish check run
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const MAINTAINER = 'richardzip';
+            const CHECK_NAME = 'external-pr-approval';
+            const DECISIVE_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
+            const { owner, repo } = context.repo;
+
+            function parseTimestampMs(value) {
+              if (typeof value !== 'string' || value.length === 0) {
+                return Number.NEGATIVE_INFINITY;
+              }
+              const parsed = Date.parse(value);
+              return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+            }
+
+            function compareReviewsChronologically(a, b) {
+              const timeA = parseTimestampMs(a?.submitted_at);
+              const timeB = parseTimestampMs(b?.submitted_at);
+              if (timeA !== timeB) {
+                return timeA < timeB ? -1 : 1;
+              }
+              const idA = Number.isFinite(Number(a?.id)) ? Number(a.id) : 0;
+              const idB = Number.isFinite(Number(b?.id)) ? Number(b.id) : 0;
+              if (idA !== idB) {
+                return idA < idB ? -1 : 1;
+              }
+              return 0;
+            }
+
+            function isExemptMaintainerPr(pr) {
+              const authorLogin = pr?.user?.login?.toLowerCase() ?? '';
+              const headRepoFullName = pr?.head?.repo?.full_name?.toLowerCase() ?? '';
+              const baseRepoFullName = pr?.base?.repo?.full_name?.toLowerCase() ?? '';
+              return (
+                authorLogin === MAINTAINER &&
+                baseRepoFullName.length > 0 &&
+                headRepoFullName === baseRepoFullName
+              );
+            }
+
+            function evaluateApproval(pr, reviews) {
+              const baseRepoFullName = pr?.base?.repo?.full_name?.toLowerCase() ?? '';
+              const headSha = typeof pr?.head?.sha === 'string' ? pr.head.sha : '';
+
+              if (isExemptMaintainerPr(pr)) {
+                return {
+                  conclusion: 'success',
+                  title: `Maintainer PR by @${MAINTAINER}`,
+                  summary: `Same-repository pull request authored by @${MAINTAINER} (${baseRepoFullName}); external-contributor approval is not required.`,
+                };
+              }
+
+              if (headSha.length === 0) {
+                return {
+                  conclusion: 'failure',
+                  title: `Approval from @${MAINTAINER} required`,
+                  summary: `Pull request head commit SHA is unavailable; review and approval from @${MAINTAINER} on the current HEAD commit is required.`,
+                };
+              }
+
+              const decisiveReviews = reviews
+                .map((review) => ({
+                  login: review?.user?.login?.toLowerCase() ?? '',
+                  state: typeof review?.state === 'string' ? review.state.toUpperCase() : '',
+                  commit_id: typeof review?.commit_id === 'string' ? review.commit_id : '',
+                  submitted_at: review?.submitted_at,
+                  id: review?.id,
+                }))
+                .filter(
+                  (review) =>
+                    review.login === MAINTAINER &&
+                    DECISIVE_STATES.has(review.state),
+                )
+                .sort(compareReviewsChronologically);
+
+              const latest =
+                decisiveReviews.length > 0
+                  ? decisiveReviews[decisiveReviews.length - 1]
+                  : null;
+
+              if (latest && latest.state === 'APPROVED' && latest.commit_id === headSha) {
+                return {
+                  conclusion: 'success',
+                  title: `Approved by @${MAINTAINER} on current HEAD`,
+                  summary: `Latest decisive review by @${MAINTAINER} approved current HEAD commit \`${headSha}\`.`,
+                };
+              }
+
+              let detail = `No decisive review from @${MAINTAINER} found.`;
+              if (latest) {
+                if (latest.state !== 'APPROVED') {
+                  detail = `Latest decisive review from @${MAINTAINER} has state \`${latest.state}\` (commit \`${latest.commit_id || 'unknown'}\`).`;
+                } else {
+                  detail = `Latest approval from @${MAINTAINER} was for stale commit \`${latest.commit_id || 'unknown'}\`, not current HEAD \`${headSha}\`.`;
+                }
+              }
+
+              return {
+                conclusion: 'failure',
+                title: `Approval from @${MAINTAINER} required on current HEAD`,
+                summary: `Review and approval from @${MAINTAINER} on current HEAD commit \`${headSha}\` is required before merging. ${detail}`,
+              };
+            }
+
+            async function resolveTargetPullNumbers() {
+              if (context.eventName === 'pull_request_target') {
+                const num = context.payload.pull_request?.number;
+                return Number.isInteger(num) && num > 0 ? [num] : [];
+              }
+
+              if (context.eventName === 'workflow_dispatch') {
+                const rawInput = (context.payload.inputs?.pull_number ?? '').toString().trim();
+                if (rawInput.length > 0) {
+                  if (!/^[1-9][0-9]*$/.test(rawInput)) {
+                    throw new Error(`Invalid pull_number input: ${rawInput}`);
+                  }
+                  const parsed = Number(rawInput);
+                  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+                    throw new Error(`Invalid pull_number input: ${rawInput}`);
+                  }
+                  return [parsed];
+                }
+                const openPrs = await github.paginate(github.rest.pulls.list, {
+                  owner,
+                  repo,
+                  state: 'open',
+                  per_page: 100,
+                });
+                return openPrs.map((item) => item.number);
+              }
+
+              if (context.eventName === 'workflow_run') {
+                const run = context.payload.workflow_run;
+                const directNumbers = Array.isArray(run?.pull_requests)
+                  ? run.pull_requests
+                      .map((item) => item?.number)
+                      .filter((num) => Number.isInteger(num) && num > 0)
+                  : [];
+                if (directNumbers.length > 0) {
+                  return [...new Set(directNumbers)];
+                }
+
+                const headSha = typeof run?.head_sha === 'string' ? run.head_sha : '';
+                if (headSha.length === 0) {
+                  core.info('workflow_run payload missing head_sha; skipping.');
+                  return [];
+                }
+
+                const openPrs = await github.paginate(github.rest.pulls.list, {
+                  owner,
+                  repo,
+                  state: 'open',
+                  per_page: 100,
+                });
+
+                const shaMatches = openPrs.filter((item) => item?.head?.sha === headSha);
+                if (shaMatches.length <= 1) {
+                  return shaMatches.map((item) => item.number);
+                }
+
+                const headRepoFullName = run?.head_repository?.full_name?.toLowerCase() ?? '';
+                const headBranch = typeof run?.head_branch === 'string' ? run.head_branch : '';
+                const narrowed = shaMatches.filter((item) => {
+                  const repoOk =
+                    headRepoFullName.length === 0 ||
+                    item?.head?.repo?.full_name?.toLowerCase() === headRepoFullName;
+                  const branchOk = headBranch.length === 0 || item?.head?.ref === headBranch;
+                  return repoOk && branchOk;
+                });
+                return (narrowed.length > 0 ? narrowed : shaMatches).map((item) => item.number);
+              }
+
+              return [];
+            }
+
+            const pullNumbers = await resolveTargetPullNumbers();
+            if (pullNumbers.length === 0) {
+              core.info('No matching open pull requests to evaluate.');
+              return;
+            }
+
+            for (const pullNumber of pullNumbers) {
+              const { data: pr } = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: pullNumber,
+              });
+
+              if (pr.state !== 'open') {
+                core.info(`PR #${pullNumber} is ${pr.state}; skipping check run publication.`);
+                continue;
+              }
+
+              const headSha = typeof pr?.head?.sha === 'string' ? pr.head.sha : '';
+              if (headSha.length === 0) {
+                throw new Error(
+                  `PR #${pullNumber} is missing head.sha; cannot publish ${CHECK_NAME} check run.`,
+                );
+              }
+
+              const reviews = isExemptMaintainerPr(pr)
+                ? []
+                : await github.paginate(github.rest.pulls.listReviews, {
+                    owner,
+                    repo,
+                    pull_number: pullNumber,
+                    per_page: 100,
+                  });
+
+              const decision = evaluateApproval(pr, reviews);
+
+              await github.rest.checks.create({
+                owner,
+                repo,
+                name: CHECK_NAME,
+                head_sha: headSha,
+                status: 'completed',
+                conclusion: decision.conclusion,
+                output: {
+                  title: decision.title,
+                  summary: decision.summary,
+                },
+              });
+
+              core.info(
+                `Published ${CHECK_NAME} (${decision.conclusion}) on PR #${pullNumber} @ ${headSha}: ${decision.title}`,
+              );
+            }

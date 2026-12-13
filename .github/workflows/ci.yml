@@ -88,6 +88,9 @@ jobs:
           cache: 'npm'
           cache-dependency-path: 'example/livedocs-client/package-lock.json'
 
+      - name: Test triage and review gate workflow
+        run: python3 -B -m unittest scripts/test_triage_workflow.py
+
       - name: Install dependencies and build example client
         working-directory: example/livedocs-client
         run: |

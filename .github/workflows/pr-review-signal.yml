@@ -1,0 +1,30 @@
+name: PR Review Signal
+
+# Zero-privilege signal workflow triggered on pull_request_review.
+# GitHub forces GITHUB_TOKEN to read-only on pull_request_review for fork PRs,
+# so this workflow performs no check-run writes and never checks out code.
+# When a decisive maintainer review is submitted or dismissed, its completion
+# triggers triage-and-review-gate.yml via workflow_run on the trusted default
+# branch to re-evaluate live PR reviews and publish the external-pr-approval
+# check run.
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+concurrency:
+  group: pr-review-signal-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  signal-pr-review:
+    name: signal-pr-review
+    if: >-
+      (github.event.action == 'dismissed' || github.event.review.state != 'commented') &&
+      github.event.review.user.login == 'richardzip'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Record decisive maintainer review event
+        run: echo "Maintainer PR review event observed."

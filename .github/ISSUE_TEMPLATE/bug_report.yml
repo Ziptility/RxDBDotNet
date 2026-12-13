@@ -3,6 +3,8 @@ description: Report a bug in RxDBDotNet, its GraphQL replication behavior, or th
 title: "fix: "
 labels:
   - bug
+assignees:
+  - richardzip
 body:
   - type: markdown
     attributes:

@@ -957,9 +957,10 @@ class TrackedSecretsScannerTests(unittest.TestCase):
                         )
                         wrapper.chmod(0o755)
                         runner_script = (
-                            "import importlib.util, os, stat\n"
+                            "import importlib.util, os, stat, sys\n"
                             f"spec = importlib.util.spec_from_file_location('scanner', {str(SCANNER_PATH)!r})\n"
                             "module = importlib.util.module_from_spec(spec)\n"
+                            "sys.modules['scanner'] = module\n"
                             "spec.loader.exec_module(module)\n"
                             "real_lstat = os.lstat\n"
                             f"target = {target_name!r}\n"

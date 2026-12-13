@@ -167,23 +167,13 @@ jobs:
               );
             }
 
-            function evaluateApproval(pr, reviews) {
-              const baseRepoFullName = pr?.base?.repo?.full_name?.toLowerCase() ?? '';
-              const headSha = typeof pr?.head?.sha === 'string' ? pr.head.sha : '';
-
+            function evaluateApproval(pr, headSha, reviews) {
               if (isExemptMaintainerPr(pr)) {
+                const baseRepoFullName = pr?.base?.repo?.full_name?.toLowerCase() ?? '';
                 return {
                   conclusion: 'success',
                   title: `Maintainer PR by @${MAINTAINER}`,
                   summary: `Same-repository pull request authored by @${MAINTAINER} (${baseRepoFullName}); external-contributor approval is not required.`,
-                };
-              }
-
-              if (headSha.length === 0) {
-                return {
-                  conclusion: 'failure',
-                  title: `Approval from @${MAINTAINER} required`,
-                  summary: `Pull request head commit SHA is unavailable; review and approval from @${MAINTAINER} on the current HEAD commit is required.`,
                 };
               }
 
@@ -244,7 +234,7 @@ jobs:
                     throw new Error(`Invalid pull_number input: ${rawInput}`);
                   }
                   const parsed = Number(rawInput);
-                  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+                  if (!Number.isSafeInteger(parsed)) {
                     throw new Error(`Invalid pull_number input: ${rawInput}`);
                   }
                   return [parsed];
@@ -336,7 +326,7 @@ jobs:
                     per_page: 100,
                   });
 
-              const decision = evaluateApproval(pr, reviews);
+              const decision = evaluateApproval(pr, headSha, reviews);
 
               await github.rest.checks.create({
                 owner,

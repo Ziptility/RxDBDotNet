@@ -131,24 +131,50 @@ def _parse_yaml_stdlib(text: str) -> Any:
             index += 1
         return total
 
+    def line_indent(index: int) -> tuple[int, str]:
+        line = lines[index]
+        indent = len(line) - len(line.lstrip(" "))
+        content = line[indent:]
+        if content.startswith("\t"):
+            raise ValueError(f"Tab indentation is not allowed in YAML at line {index + 1}: {line!r}")
+        return indent, content
+
     def parse_block_scalar(start_index: int, parent_indent: int, header: str) -> tuple[str, int]:
         style = header[0]  # '|' or '>'
         chomp = header[1:] if len(header) > 1 else ""
         raw_block: list[str] = []
         block_indent: int | None = None
+        max_leading_blank_spaces = 0
         idx = start_index
         while idx < total:
             line = lines[idx]
             if not line.strip():
-                raw_block.append("")
+                if block_indent is None:
+                    max_leading_blank_spaces = max(max_leading_blank_spaces, len(line))
+                    raw_block.append("")
+                elif style == "|" and len(line) > block_indent:
+                    raw_block.append(line[block_indent:])
+                else:
+                    raw_block.append("")
                 idx += 1
                 continue
             indent = len(line) - len(line.lstrip(" "))
             if indent <= parent_indent:
+                if line[indent:].startswith("\t"):
+                    raise ValueError(f"Tab indentation is not allowed in YAML at line {idx + 1}: {line!r}")
                 break
             if block_indent is None:
+                if max_leading_blank_spaces > indent:
+                    raise ValueError(
+                        f"Leading blank line exceeds block scalar indentation at line {idx + 1}: {line!r}"
+                    )
                 block_indent = indent
-            raw_block.append(line[block_indent:] if len(line) >= block_indent else "")
+            elif indent < block_indent:
+                raise ValueError(
+                    f"Malformed block scalar dedent at line {idx + 1}: "
+                    f"indent {indent} is less than block indent {block_indent}"
+                )
+            raw_block.append(line[block_indent:])
             idx += 1
 
         if style == "|":
@@ -179,19 +205,37 @@ def _parse_yaml_stdlib(text: str) -> Any:
 
         if chomp == "-":
             content = content.rstrip("\n")
-        elif chomp == "":
-            content = content.rstrip("\n") + "\n"
+        elif chomp == "+":
+            if raw_block:
+                content = content + "\n"
+        else:
+            stripped = content.rstrip("\n")
+            content = f"{stripped}\n" if stripped else ""
         return content, idx
+
+    def parse_mapping_value(index: int, parent_indent: int, val_part: str) -> tuple[Any, int]:
+        val_clean = _strip_yaml_comment(val_part)
+        if val_clean in ("|", "|-", "|+", ">", ">-", ">+"):
+            return parse_block_scalar(index + 1, parent_indent, val_clean)
+        if val_clean == "":
+            next_idx = next_significant(index + 1)
+            if next_idx < total:
+                next_indent, next_content = line_indent(next_idx)
+                if next_indent > parent_indent or (
+                    next_indent == parent_indent
+                    and (next_content == "-" or next_content.startswith("- "))
+                ):
+                    return parse_node(next_idx, next_indent)
+            return None, index + 1
+        return _parse_yaml_scalar(val_part), index + 1
 
     def parse_node(index: int, expected_indent: int) -> tuple[Any, int]:
         index = next_significant(index)
         if index >= total:
             return None, index
-        line = lines[index]
-        indent = len(line) - len(line.lstrip(" "))
+        indent, content = line_indent(index)
         if indent < expected_indent:
             return None, index
-        content = line[indent:]
         if content == "-" or content.startswith("- "):
             return parse_sequence(index, indent)
         return parse_mapping(index, indent)
@@ -202,16 +246,15 @@ def _parse_yaml_stdlib(text: str) -> Any:
             index = next_significant(index)
             if index >= total:
                 break
-            line = lines[index]
-            indent = len(line) - len(line.lstrip(" "))
+            indent, content = line_indent(index)
             if indent < seq_indent:
                 break
             if indent > seq_indent:
-                raise ValueError(f"Unexpected indentation at line {index + 1}: {line!r}")
-            content = line[indent:]
+                raise ValueError(f"Unexpected indentation at line {index + 1}: {lines[index]!r}")
             if not (content == "-" or content.startswith("- ")):
                 break
-            item_text = content[1:].lstrip(" ")
+            after_dash = content[1:]
+            item_text = after_dash.lstrip(" ")
             if not item_text or item_text.startswith("#"):
                 child, index = parse_node(index + 1, seq_indent + 1)
                 result.append(child)
@@ -229,27 +272,17 @@ def _parse_yaml_stdlib(text: str) -> Any:
                 index += 1
                 continue
 
-            item_indent = indent + 2
+            item_indent = indent + 1 + (len(after_dash) - len(item_text))
             mapping: dict[str, Any] = {}
-            val_clean = _strip_yaml_comment(val_part)
-            if val_clean in ("|", "|-", "|+", ">", ">-", ">+"):
-                mapping[key], index = parse_block_scalar(index + 1, item_indent, val_clean)
-            elif val_clean == "":
-                next_idx = next_significant(index + 1)
-                if next_idx < total and (len(lines[next_idx]) - len(lines[next_idx].lstrip(" "))) > item_indent:
-                    mapping[key], index = parse_node(next_idx, item_indent + 1)
-                else:
-                    mapping[key] = None
-                    index += 1
-            else:
-                mapping[key] = _parse_yaml_scalar(val_part)
-                index += 1
+            mapping[key], index = parse_mapping_value(index, item_indent, val_part)
 
             # Merge any subsequent sibling keys belonging to this list-item mapping.
             next_idx = next_significant(index)
             if next_idx < total:
-                next_indent = len(lines[next_idx]) - len(lines[next_idx].lstrip(" "))
-                if next_indent == item_indent and not lines[next_idx][next_indent:].startswith("- "):
+                next_indent, next_content = line_indent(next_idx)
+                if next_indent == item_indent and not (
+                    next_content == "-" or next_content.startswith("- ")
+                ):
                     extra, index = parse_mapping(next_idx, item_indent)
                     mapping.update(extra)
             result.append(mapping)
@@ -261,40 +294,46 @@ def _parse_yaml_stdlib(text: str) -> Any:
             index = next_significant(index)
             if index >= total:
                 break
-            line = lines[index]
-            indent = len(line) - len(line.lstrip(" "))
+            indent, content = line_indent(index)
             if indent < map_indent:
                 break
             if indent > map_indent:
-                raise ValueError(f"Unexpected indentation at line {index + 1}: {line!r}")
-            content = line[indent:]
+                raise ValueError(f"Unexpected indentation at line {index + 1}: {lines[index]!r}")
             if content == "-" or content.startswith("- "):
                 break
             key, val_part = _split_mapping_entry(content)
-            val_clean = _strip_yaml_comment(val_part)
-            if val_clean in ("|", "|-", "|+", ">", ">-", ">+"):
-                result[key], index = parse_block_scalar(index + 1, map_indent, val_clean)
-            elif val_clean == "":
-                next_idx = next_significant(index + 1)
-                if next_idx < total:
-                    next_line = lines[next_idx]
-                    next_indent = len(next_line) - len(next_line.lstrip(" "))
-                    next_content = next_line[next_indent:]
-                    if next_indent > map_indent or (
-                        next_indent == map_indent
-                        and (next_content == "-" or next_content.startswith("- "))
-                    ):
-                        result[key], index = parse_node(next_idx, next_indent)
-                        continue
-                result[key] = None
-                index += 1
-            else:
-                result[key] = _parse_yaml_scalar(val_part)
-                index += 1
+            result[key], index = parse_mapping_value(index, map_indent, val_part)
         return result, index
 
-    parsed, _ = parse_node(0, 0)
+    parsed, end_idx = parse_node(0, 0)
+    remaining = next_significant(end_idx)
+    if remaining < total:
+        raise ValueError(f"Unexpected trailing YAML at line {remaining + 1}: {lines[remaining]!r}")
     return parsed
+
+
+def _normalize_pyyaml_doc(doc: Any) -> Any:
+    """Normalize PyYAML 1.1 top-level boolean True key from bare `on:` back to 'on'."""
+    if isinstance(doc, dict) and True in doc and "on" not in doc:
+        return {("on" if k is True else k): v for k, v in doc.items()}
+    return doc
+
+
+def _strict_equal(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_strict_equal(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_strict_equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _assert_yaml_parity(stdlib_doc: Any, pyyaml_doc: Any, label: str) -> None:
+    if not _strict_equal(stdlib_doc, pyyaml_doc):
+        raise AssertionError(
+            f"YAML stdlib/PyYAML mismatch for {label}: stdlib={stdlib_doc!r} != pyyaml={pyyaml_doc!r}"
+        )
 
 
 def load_yaml_file(path: Path) -> Any:
@@ -306,13 +345,289 @@ def load_yaml_file(path: Path) -> Any:
     except ImportError:
         return parsed
 
-    # PyYAML 1.1 treats bare `on` as boolean True; normalize top-level True -> "on".
-    pyyaml_loaded = yaml.safe_load(raw)
-    if isinstance(pyyaml_loaded, dict) and True in pyyaml_loaded and "on" not in pyyaml_loaded:
-        pyyaml_loaded = {("on" if k is True else k): v for k, v in pyyaml_loaded.items()}
-    if not isinstance(pyyaml_loaded, type(parsed)):
-        raise AssertionError(f"YAML type mismatch for {path}")
+    pyyaml_loaded = _normalize_pyyaml_doc(yaml.safe_load(raw))
+    _assert_yaml_parity(parsed, pyyaml_loaded, str(path))
     return pyyaml_loaded
+
+
+_GHA_TOKEN_RE = re.compile(
+    r"""
+      (?P<LPAREN>\()
+    | (?P<RPAREN>\))
+    | (?P<OR>\|\|)
+    | (?P<AND>&&)
+    | (?P<EQ>==)
+    | (?P<NEQ>!=)
+    | (?P<NOT>!)
+    | (?P<DOT>\.)
+    | (?P<STRING>'(?:''|[^'])*')
+    | (?P<NUMBER>-?[0-9]+(?:\.[0-9]+)?)
+    | (?P<IDENT>[A-Za-z_][A-Za-z0-9_-]*)
+    """,
+    re.VERBOSE,
+)
+
+
+def _tokenize_gha_expr(expr: str) -> list[tuple[str, str]]:
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    length = len(expr)
+    while pos < length:
+        if expr[pos].isspace():
+            pos += 1
+            continue
+        match = _GHA_TOKEN_RE.match(expr, pos)
+        if match is None:
+            raise ValueError(f"Unsupported or invalid GHA expression syntax at offset {pos}: {expr[pos:]!r}")
+        kind = match.lastgroup
+        assert kind is not None
+        tokens.append((kind, match.group(kind)))
+        pos = match.end()
+    return tokens
+
+
+def _gha_truthy(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0 and value == value
+    if isinstance(value, str):
+        return len(value) > 0
+    return True
+
+
+def _gha_to_number(value: Any) -> float:
+    if value is None:
+        return 0.0
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped == "":
+            return 0.0
+        try:
+            return float(stripped)
+        except ValueError:
+            return float("nan")
+    return float("nan")
+
+
+def _gha_equal(left: Any, right: Any) -> bool:
+    if type(left) is type(right):
+        if isinstance(left, str):
+            return left.lower() == right.lower()
+        if isinstance(left, (dict, list)):
+            return left is right
+        return left == right
+    if (
+        isinstance(left, (int, float))
+        and not isinstance(left, bool)
+        and isinstance(right, (int, float))
+        and not isinstance(right, bool)
+    ):
+        return left == right
+    return _gha_to_number(left) == _gha_to_number(right)
+
+
+def _gha_lookup(env: dict[str, Any], parts: list[str]) -> Any:
+    current: Any = env
+    for part in parts:
+        if not isinstance(current, dict):
+            return None
+        if part in current:
+            current = current[part]
+            continue
+        target = part.lower()
+        found = False
+        for key, value in current.items():
+            if isinstance(key, str) and key.lower() == target:
+                current = value
+                found = True
+                break
+        if not found:
+            return None
+    return current
+
+
+def _eval_gha_expr(expr: str, env: dict[str, Any]) -> Any:
+    tokens = _tokenize_gha_expr(expr)
+    if not tokens:
+        raise ValueError("Empty GitHub Actions expression")
+    pos = 0
+
+    def peek() -> tuple[str, str] | None:
+        return tokens[pos] if pos < len(tokens) else None
+
+    def consume(expected_kind: str | None = None) -> tuple[str, str]:
+        nonlocal pos
+        if pos >= len(tokens):
+            raise ValueError(f"Unexpected end of GHA expression: {expr!r}")
+        tok = tokens[pos]
+        if expected_kind is not None and tok[0] != expected_kind:
+            raise ValueError(f"Expected {expected_kind}, got {tok!r} in {expr!r}")
+        pos += 1
+        return tok
+
+    def parse_or() -> Any:
+        val = parse_and()
+        while (tok := peek()) is not None and tok[0] == "OR":
+            consume("OR")
+            rhs = parse_and()
+            if not _gha_truthy(val):
+                val = rhs
+        return val
+
+    def parse_and() -> Any:
+        val = parse_equality()
+        while (tok := peek()) is not None and tok[0] == "AND":
+            consume("AND")
+            rhs = parse_equality()
+            if _gha_truthy(val):
+                val = rhs
+        return val
+
+    def parse_equality() -> Any:
+        val = parse_unary()
+        while (tok := peek()) is not None and tok[0] in ("EQ", "NEQ"):
+            op, _ = consume()
+            rhs = parse_unary()
+            eq = _gha_equal(val, rhs)
+            val = eq if op == "EQ" else not eq
+        return val
+
+    def parse_unary() -> Any:
+        tok = peek()
+        if tok is not None and tok[0] == "NOT":
+            consume("NOT")
+            return not _gha_truthy(parse_unary())
+        return parse_primary()
+
+    def parse_primary() -> Any:
+        tok = peek()
+        if tok is None:
+            raise ValueError(f"Unexpected end of GHA expression: {expr!r}")
+        kind, text = tok
+        if kind == "LPAREN":
+            consume("LPAREN")
+            val = parse_or()
+            consume("RPAREN")
+            return val
+        if kind == "STRING":
+            consume("STRING")
+            return text[1:-1].replace("''", "'")
+        if kind == "NUMBER":
+            consume("NUMBER")
+            return float(text) if "." in text else int(text)
+        if kind == "IDENT":
+            consume("IDENT")
+            parts = [text]
+            while (nxt := peek()) is not None and nxt[0] == "DOT":
+                consume("DOT")
+                _, prop = consume("IDENT")
+                parts.append(prop)
+            if len(parts) == 1:
+                lowered = text.lower()
+                if lowered == "true":
+                    return True
+                if lowered == "false":
+                    return False
+                if lowered == "null":
+                    return None
+            return _gha_lookup(env, parts)
+        raise ValueError(f"Unexpected token {tok!r} in GHA expression: {expr!r}")
+
+    result = parse_or()
+    if pos != len(tokens):
+        raise ValueError(f"Unexpected trailing token {tokens[pos]!r} in GHA expression: {expr!r}")
+    return result
+
+
+def _find_gha_expr_end(text: str, start: int) -> int:
+    idx = start
+    length = len(text)
+    in_single = False
+    while idx < length:
+        ch = text[idx]
+        if ch == "'":
+            if in_single and idx + 1 < length and text[idx + 1] == "'":
+                idx += 2
+                continue
+            in_single = not in_single
+            idx += 1
+            continue
+        if not in_single and text[idx : idx + 2] == "}}":
+            return idx
+        idx += 1
+    return -1
+
+
+def _eval_gha_if(raw_expr: Any, env: dict[str, Any]) -> bool:
+    """Evaluate a GitHub Actions `if:` condition expression to a boolean."""
+    if not isinstance(raw_expr, str) or not raw_expr.strip():
+        raise ValueError(f"Expected non-empty GHA if expression, got {raw_expr!r}")
+    text = raw_expr.strip()
+    if text.startswith("${{"):
+        end = _find_gha_expr_end(text, 3)
+        if end != len(text) - 2:
+            raise ValueError(f"Invalid '${{{{' wrapper in GHA if expression: {raw_expr!r}")
+        text = text[3:end].strip()
+    return _gha_truthy(_eval_gha_expr(text, env))
+
+
+def _gha_to_string(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else str(value)
+    if isinstance(value, str):
+        return value
+    raise ValueError(f"Cannot coerce {type(value).__name__} to GHA template string")
+
+
+def _eval_gha_template(template: Any, env: dict[str, Any]) -> str:
+    """Evaluate a GitHub Actions string template containing `${{ ... }}` expressions."""
+    if not isinstance(template, str):
+        raise ValueError(f"Expected string GHA template, got {template!r}")
+    parts: list[str] = []
+    pos = 0
+    length = len(template)
+    while pos < length:
+        start = template.find("${{", pos)
+        if start == -1:
+            parts.append(template[pos:])
+            break
+        parts.append(template[pos:start])
+        end = _find_gha_expr_end(template, start + 3)
+        if end == -1:
+            raise ValueError(f"Unclosed '${{{{' in GHA template: {template!r}")
+        inner_expr = template[start + 3 : end]
+        parts.append(_gha_to_string(_eval_gha_expr(inner_expr, env)))
+        pos = end + 2
+    return "".join(parts)
+
+
+def _assert_no_gha_expressions(value: Any, location: str) -> None:
+    """Recursively verify no `${{` GitHub Actions expression interpolation appears in parsed YAML."""
+    if isinstance(value, str):
+        if "${{" in value:
+            raise AssertionError(f"Disallowed GitHub Actions expression interpolation in {location}")
+        return
+    if isinstance(value, list):
+        for idx, item in enumerate(value):
+            _assert_no_gha_expressions(item, f"{location}[{idx}]")
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _assert_no_gha_expressions(key, f"{location}.<key:{key}>")
+            _assert_no_gha_expressions(item, f"{location}.{key}")
 
 
 def _extract_job_script(workflow_doc: dict[str, Any], job_id: str) -> str:
@@ -463,7 +778,213 @@ def _run_workflow_script(
     return json.loads(proc.stdout)
 
 
+PR_REVIEW_SIGNAL_CONCURRENCY_CASES: tuple[tuple[str, dict[str, Any], str], ...] = (
+    (
+        "pr 42",
+        {"github": {"event": {"pull_request": {"number": 42}}}},
+        "pr-review-signal-42",
+    ),
+    (
+        "pr 999",
+        {"github": {"event": {"pull_request": {"number": 999}}}},
+        "pr-review-signal-999",
+    ),
+)
+
+PR_REVIEW_SIGNAL_IF_CASES: tuple[tuple[str, dict[str, Any], bool], ...] = (
+    (
+        "maintainer submitted approved",
+        {"github": {"event": {"action": "submitted", "review": {"state": "approved", "user": {"login": MAINTAINER}}}}},
+        True,
+    ),
+    (
+        "maintainer submitted uppercase APPROVED mixed-case login",
+        {"github": {"event": {"action": "submitted", "review": {"state": "APPROVED", "user": {"login": "RichardZip"}}}}},
+        True,
+    ),
+    (
+        "maintainer submitted changes_requested",
+        {"github": {"event": {"action": "submitted", "review": {"state": "changes_requested", "user": {"login": MAINTAINER}}}}},
+        True,
+    ),
+    (
+        "maintainer dismissed with dismissed state",
+        {"github": {"event": {"action": "dismissed", "review": {"state": "dismissed", "user": {"login": MAINTAINER}}}}},
+        True,
+    ),
+    (
+        "maintainer dismissed even if review state is commented",
+        {"github": {"event": {"action": "dismissed", "review": {"state": "commented", "user": {"login": MAINTAINER}}}}},
+        True,
+    ),
+    (
+        "maintainer submitted commented is skipped",
+        {"github": {"event": {"action": "submitted", "review": {"state": "commented", "user": {"login": MAINTAINER}}}}},
+        False,
+    ),
+    (
+        "maintainer submitted uppercase COMMENTED is skipped",
+        {"github": {"event": {"action": "submitted", "review": {"state": "COMMENTED", "user": {"login": MAINTAINER}}}}},
+        False,
+    ),
+    (
+        "external submitted approved is skipped",
+        {"github": {"event": {"action": "submitted", "review": {"state": "approved", "user": {"login": "external-contributor"}}}}},
+        False,
+    ),
+    (
+        "external dismissed is skipped",
+        {"github": {"event": {"action": "dismissed", "review": {"state": "dismissed", "user": {"login": "external-contributor"}}}}},
+        False,
+    ),
+    (
+        "bot submitted changes_requested is skipped",
+        {"github": {"event": {"action": "submitted", "review": {"state": "changes_requested", "user": {"login": "dependabot[bot]"}}}}},
+        False,
+    ),
+    (
+        "missing reviewer login is skipped",
+        {"github": {"event": {"action": "submitted", "review": {"state": "approved", "user": {}}}}},
+        False,
+    ),
+)
+
+TRIAGE_CONCURRENCY_CASES: tuple[tuple[str, dict[str, Any], str], ...] = (
+    (
+        "pull_request.head.sha takes top precedence",
+        {
+            "github": {
+                "run_id": "999",
+                "event": {
+                    "pull_request": {"head": {"sha": SHA_1}},
+                    "workflow_run": {"head_sha": SHA_2},
+                    "issue": {"number": 77},
+                },
+            },
+            "inputs": {"pull_number": "88"},
+        },
+        f"triage-and-review-gate-{SHA_1}",
+    ),
+    (
+        "workflow_run.head_sha fallback when pull_request.head.sha absent",
+        {
+            "github": {
+                "run_id": "999",
+                "event": {
+                    "workflow_run": {"head_sha": SHA_2},
+                    "issue": {"number": 77},
+                },
+            },
+            "inputs": {"pull_number": "88"},
+        },
+        f"triage-and-review-gate-{SHA_2}",
+    ),
+    (
+        "issue.number fallback when commit SHAs absent",
+        {
+            "github": {
+                "run_id": "999",
+                "event": {
+                    "issue": {"number": 77},
+                },
+            },
+            "inputs": {"pull_number": "88"},
+        },
+        "triage-and-review-gate-77",
+    ),
+    (
+        "inputs.pull_number fallback for targeted workflow_dispatch",
+        {
+            "github": {"run_id": "999", "event": {}},
+            "inputs": {"pull_number": "88"},
+        },
+        "triage-and-review-gate-88",
+    ),
+    (
+        "github.run_id fallback for blank workflow_dispatch",
+        {
+            "github": {"run_id": "999", "event": {}},
+            "inputs": {"pull_number": ""},
+        },
+        "triage-and-review-gate-999",
+    ),
+)
+
+AUTO_ASSIGN_IF_CASES: tuple[tuple[str, dict[str, Any], bool], ...] = (
+    ("issues opened", {"github": {"event_name": "issues", "event": {"action": "opened"}}}, True),
+    ("pull_request_target opened", {"github": {"event_name": "pull_request_target", "event": {"action": "opened"}}}, True),
+    ("pull_request_target reopened", {"github": {"event_name": "pull_request_target", "event": {"action": "reopened"}}}, True),
+    ("pull_request_target synchronize skipped", {"github": {"event_name": "pull_request_target", "event": {"action": "synchronize"}}}, False),
+    ("pull_request_target closed skipped", {"github": {"event_name": "pull_request_target", "event": {"action": "closed"}}}, False),
+    ("workflow_run completed skipped", {"github": {"event_name": "workflow_run", "event": {"action": "completed"}}}, False),
+    ("workflow_run opened skipped", {"github": {"event_name": "workflow_run", "event": {"action": "opened"}}}, False),
+    ("workflow_dispatch skipped", {"github": {"event_name": "workflow_dispatch", "event": {}}}, False),
+    ("pull_request opened skipped", {"github": {"event_name": "pull_request", "event": {"action": "opened"}}}, False),
+)
+
+EVAL_APPROVAL_IF_CASES: tuple[tuple[str, dict[str, Any], bool], ...] = (
+    ("pull_request_target opened", {"github": {"event_name": "pull_request_target", "event": {"action": "opened"}}}, True),
+    ("pull_request_target synchronize", {"github": {"event_name": "pull_request_target", "event": {"action": "synchronize"}}}, True),
+    ("pull_request_target reopened", {"github": {"event_name": "pull_request_target", "event": {"action": "reopened"}}}, True),
+    ("workflow_dispatch", {"github": {"event_name": "workflow_dispatch", "event": {}}}, True),
+    (
+        "workflow_run pull_request_review success",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request_review", "conclusion": "success"}}}},
+        True,
+    ),
+    (
+        "workflow_run pull_request_review failure",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request_review", "conclusion": "failure"}}}},
+        True,
+    ),
+    (
+        "workflow_run pull_request_review skipped is rejected",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request_review", "conclusion": "skipped"}}}},
+        False,
+    ),
+    (
+        "workflow_run push success is rejected",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "push", "conclusion": "success"}}}},
+        False,
+    ),
+    (
+        "workflow_run pull_request success is rejected",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request", "conclusion": "success"}}}},
+        False,
+    ),
+    ("issues opened is rejected", {"github": {"event_name": "issues", "event": {"action": "opened"}}}, False),
+    ("pull_request opened is rejected", {"github": {"event_name": "pull_request", "event": {"action": "opened"}}}, False),
+    (
+        "non-workflow_run event with workflow_run payload is rejected",
+        {"github": {"event_name": "issues", "event": {"workflow_run": {"event": "pull_request_review", "conclusion": "success"}}}},
+        False,
+    ),
+)
+
+
 class TriageConfigAndWorkflowSecurityTests(unittest.TestCase):
+    def _assert_if_guard_matches_table(
+        self,
+        expr: Any,
+        cases: tuple[tuple[str, dict[str, Any], bool], ...],
+        label: str,
+    ) -> None:
+        self.assertIsInstance(expr, str, f"{label} must define a string if: expression")
+        for case_name, env, expected in cases:
+            with self.subTest(guard=label, case=case_name):
+                self.assertIs(_eval_gha_if(expr, env), expected)
+
+    def _assert_template_matches_table(
+        self,
+        template: Any,
+        cases: tuple[tuple[str, dict[str, Any], str], ...],
+        label: str,
+    ) -> None:
+        self.assertIsInstance(template, str, f"{label} must define a string template")
+        for case_name, env, expected in cases:
+            with self.subTest(template=label, case=case_name):
+                self.assertEqual(_eval_gha_template(template, env), expected)
+
     def test_codeowners_assigns_default_maintainer(self) -> None:
         self.assertTrue(CODEOWNERS_PATH.is_file(), "Missing .github/CODEOWNERS")
         active_rules = [
@@ -493,43 +1014,55 @@ class TriageConfigAndWorkflowSecurityTests(unittest.TestCase):
                 self.assertEqual(entry.get("reviewers"), [MAINTAINER])
 
     def test_pr_review_signal_workflow_is_zero_privilege_and_hardened(self) -> None:
-        raw = PR_REVIEW_SIGNAL_WORKFLOW_PATH.read_text(encoding="utf-8")
         doc = load_yaml_file(PR_REVIEW_SIGNAL_WORKFLOW_PATH)
 
         self.assertEqual(doc.get("name"), "PR Review Signal")
         self.assertEqual(doc.get("permissions"), {})
+        _assert_no_gha_expressions(doc.get("env"), "pr-review-signal.env")
 
         triggers = doc.get("on", {})
         self.assertEqual(set(triggers.keys()), {"pull_request_review"})
         self.assertEqual(triggers["pull_request_review"]["types"], ["submitted", "dismissed"])
 
         concurrency = doc.get("concurrency", {})
-        self.assertIn("group", concurrency)
         self.assertIs(concurrency.get("cancel-in-progress"), False)
+        self._assert_template_matches_table(
+            concurrency.get("group"),
+            PR_REVIEW_SIGNAL_CONCURRENCY_CASES,
+            "pr-review-signal.concurrency.group",
+        )
 
-        # Must never check out code or interpolate untrusted expressions into shell commands.
-        self.assertNotIn("actions/checkout", raw)
         jobs = doc.get("jobs", {})
         self.assertEqual(set(jobs.keys()), {"signal-pr-review"})
         job = jobs["signal-pr-review"]
+        self.assertNotIn("uses", job)
         self.assertNotIn("permissions", job)
-        self.assertIn(MAINTAINER, str(job.get("if", "")))
-        self.assertIn("dismissed", str(job.get("if", "")))
-        self.assertIn("commented", str(job.get("if", "")))
-        for step in job.get("steps", []):
+        _assert_no_gha_expressions(job.get("env"), "signal-pr-review.env")
+        self._assert_if_guard_matches_table(
+            job.get("if"),
+            PR_REVIEW_SIGNAL_IF_CASES,
+            "signal-pr-review.if",
+        )
+
+        steps = job.get("steps")
+        self.assertIsInstance(steps, list)
+        self.assertGreater(len(steps), 0)
+        for idx, step in enumerate(steps):
+            self.assertIsInstance(step, dict)
             self.assertNotIn("uses", step)
-            run_body = step.get("run", "")
-            self.assertNotIn("${{", run_body)
+            run_body = step.get("run")
+            self.assertIsInstance(run_body, str)
+            self.assertTrue(run_body.strip())
+            _assert_no_gha_expressions(run_body, f"signal-pr-review.steps[{idx}].run")
+            _assert_no_gha_expressions(step.get("with"), f"signal-pr-review.steps[{idx}].with")
+            _assert_no_gha_expressions(step.get("env"), f"signal-pr-review.steps[{idx}].env")
 
     def test_triage_workflow_structure_permissions_and_pinning(self) -> None:
-        raw = TRIAGE_WORKFLOW_PATH.read_text(encoding="utf-8")
         doc = load_yaml_file(TRIAGE_WORKFLOW_PATH)
 
         # Least-privilege top-level permissions.
         self.assertEqual(doc.get("permissions"), {})
-
-        # Zero actions/checkout anywhere in the workflow.
-        self.assertNotIn("actions/checkout", raw)
+        _assert_no_gha_expressions(doc.get("env"), "triage-and-review-gate.env")
 
         # Triggers: all run on trusted default branch (issues, pull_request_target, workflow_run, workflow_dispatch).
         triggers = doc.get("on", {})
@@ -551,13 +1084,18 @@ class TriageConfigAndWorkflowSecurityTests(unittest.TestCase):
         # Concurrency must serialize per PR head / issue without cancelling in-progress updates.
         concurrency = doc.get("concurrency", {})
         self.assertIs(concurrency.get("cancel-in-progress"), False)
-        group_expr = str(concurrency.get("group", ""))
-        self.assertIn("triage-and-review-gate-", group_expr)
-        self.assertIn("github.event.pull_request.head.sha", group_expr)
-        self.assertIn("github.event.workflow_run.head_sha", group_expr)
-        self.assertIn("github.event.issue.number", group_expr)
+        group_expr = concurrency.get("group")
+        self._assert_template_matches_table(
+            group_expr,
+            TRIAGE_CONCURRENCY_CASES,
+            "triage-and-review-gate.concurrency.group",
+        )
+        self.assertEqual(
+            _eval_gha_template(group_expr, {"github": {"event": {"pull_request": {"head": {"sha": SHA_1}}}}}),
+            _eval_gha_template(group_expr, {"github": {"event": {"workflow_run": {"head_sha": SHA_1}}}}),
+        )
 
-        # Per-job permissions and action SHA pinning.
+        # Per-job permissions, event guards, and action SHA pinning.
         jobs = doc.get("jobs", {})
         self.assertEqual(set(jobs.keys()), {"auto-assign", "evaluate-external-pr-approval"})
 
@@ -566,6 +1104,12 @@ class TriageConfigAndWorkflowSecurityTests(unittest.TestCase):
             auto_assign.get("permissions"),
             {"issues": "write", "pull-requests": "write"},
         )
+        self._assert_if_guard_matches_table(
+            auto_assign.get("if"),
+            AUTO_ASSIGN_IF_CASES,
+            "auto-assign.if",
+        )
+
         eval_job = jobs["evaluate-external-pr-approval"]
         self.assertEqual(
             eval_job.get("permissions"),
@@ -574,20 +1118,33 @@ class TriageConfigAndWorkflowSecurityTests(unittest.TestCase):
         # Job name must remain distinct from published check run name.
         self.assertEqual(eval_job.get("name"), "evaluate-external-pr-approval")
         self.assertNotEqual(eval_job.get("name"), "external-pr-approval")
+        self._assert_if_guard_matches_table(
+            eval_job.get("if"),
+            EVAL_APPROVAL_IF_CASES,
+            "evaluate-external-pr-approval.if",
+        )
 
         for job_id, job in jobs.items():
-            for step in job.get("steps", []):
+            self.assertNotIn("uses", job)
+            _assert_no_gha_expressions(job.get("env"), f"{job_id}.env")
+            steps = job.get("steps")
+            self.assertIsInstance(steps, list)
+            self.assertGreater(len(steps), 0)
+            for idx, step in enumerate(steps):
+                self.assertIsInstance(step, dict)
+                self.assertNotIn("run", step)
                 uses = step.get("uses")
                 self.assertIsInstance(uses, str, f"Step in {job_id} must use pinned action")
                 self.assertRegex(uses, PINNED_ACTION_RE)
                 self.assertEqual(uses, EXPECTED_GITHUB_SCRIPT_USES)
-                script_body = step.get("with", {}).get("script", "")
-                self.assertNotIn(
-                    "${{",
-                    script_body,
-                    f"Untrusted GitHub expression interpolation found in {job_id} script",
-                )
-                self.assertNotIn("github.event.", script_body)
+                step_with = step.get("with")
+                self.assertIsInstance(step_with, dict)
+                script_body = step_with.get("script")
+                self.assertIsInstance(script_body, str)
+                self.assertTrue(script_body.strip())
+                _assert_no_gha_expressions(step.get("run"), f"{job_id}.steps[{idx}].run")
+                _assert_no_gha_expressions(step_with, f"{job_id}.steps[{idx}].with")
+                _assert_no_gha_expressions(step.get("env"), f"{job_id}.steps[{idx}].env")
 
     def test_ci_workflow_executes_triage_workflow_tests(self) -> None:
         ci_doc = load_yaml_file(CI_WORKFLOW_PATH)
@@ -624,10 +1181,9 @@ class TriageConfigAndWorkflowSecurityTests(unittest.TestCase):
                     import yaml  # type: ignore[import-not-found]
                 except ImportError:
                     continue
-                pyyaml_doc = yaml.safe_load(raw)
-                if isinstance(pyyaml_doc, dict) and True in pyyaml_doc and "on" not in pyyaml_doc:
-                    pyyaml_doc = {("on" if k is True else k): v for k, v in pyyaml_doc.items()}
+                pyyaml_doc = _normalize_pyyaml_doc(yaml.safe_load(raw))
                 self.assertEqual(stdlib_doc, pyyaml_doc)
+                _assert_yaml_parity(stdlib_doc, pyyaml_doc, path.name)
 
 
 class AutoAssignScriptBehaviorTests(unittest.TestCase):
@@ -1315,6 +1871,218 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
             [(c["head_sha"], c["conclusion"]) for c in res_all["calls"]["checksCreate"]],
             [(SHA_1, "failure"), (SHA_2, "success")],
         )
+
+
+class StdlibYamlParserTests(unittest.TestCase):
+    def test_malformed_block_scalar_dedent_raises_value_error(self) -> None:
+        cases = (
+            ("literal long dedent", "script: |\n    line1\n  truncated_line\n"),
+            ("literal short dedent", "script: |-\n      line1\n  hi\n"),
+            ("folded dedent", "expr: >-\n    part1\n  part2\n"),
+            ("nested mapping dedent", "job:\n  script: |\n      line1\n    bad_dedent\n"),
+        )
+        for name, malformed in cases:
+            with self.subTest(case=name):
+                with self.assertRaises(ValueError):
+                    _parse_yaml_stdlib(malformed)
+
+    def test_leading_blank_line_exceeding_block_indent_raises_value_error(self) -> None:
+        with self.assertRaises(ValueError):
+            _parse_yaml_stdlib("script: |\n      \n  line1\n")
+
+    def test_tab_indentation_raises_value_error(self) -> None:
+        for sample in ("a:\n\tb: 1\n", "items:\n\t- a\n", "script: |\n\tline1\n"):
+            with self.subTest(sample=sample):
+                with self.assertRaises(ValueError):
+                    _parse_yaml_stdlib(sample)
+
+    def test_sequence_mapping_supports_zero_extra_indent_nested_sequence(self) -> None:
+        sample = textwrap.dedent(
+            """\
+            outer:
+              - items:
+                - alpha
+                - beta
+                name: first
+              - items:
+              - items:
+                name: third
+            """
+        )
+        expected = {
+            "outer": [
+                {"items": ["alpha", "beta"], "name": "first"},
+                {"items": None},
+                {"items": None, "name": "third"},
+            ]
+        }
+        parsed = _parse_yaml_stdlib(sample)
+        self.assertEqual(parsed, expected)
+        try:
+            import yaml  # type: ignore[import-not-found]
+        except ImportError:
+            return
+        _assert_yaml_parity(parsed, _normalize_pyyaml_doc(yaml.safe_load(sample)), "nested-seq")
+
+    def test_trailing_unexpected_yaml_raises_value_error(self) -> None:
+        with self.assertRaises(ValueError):
+            _parse_yaml_stdlib("a: 1\n- stray\n")
+
+    def test_yaml_parity_check_rejects_structural_and_type_mismatches(self) -> None:
+        _assert_yaml_parity({"a": [True, {"b": "x"}]}, {"a": [True, {"b": "x"}]}, "match")
+        for left, right in (
+            ({"a": 1}, {"a": 2}),
+            ({"a": True}, {"a": 1}),
+            ({"a": 1}, {"a": 1, "b": 2}),
+            ({"nested": [1, 2]}, {"nested": [1, 3]}),
+        ):
+            with self.subTest(left=left, right=right):
+                with self.assertRaises(AssertionError):
+                    _assert_yaml_parity(left, right, "mismatch")
+
+
+class GitHubActionsExpressionEvaluatorTests(unittest.TestCase):
+    def test_operator_precedence_coercion_and_short_circuit_values(self) -> None:
+        self.assertIs(_eval_gha_if("false && false || true", {}), True)
+        self.assertIs(_eval_gha_if("true || false && false", {}), True)
+        self.assertIs(_eval_gha_if("!false && true", {}), True)
+        self.assertIs(_eval_gha_if("'RichardZip' == 'richardzip'", {}), True)
+        self.assertIs(_eval_gha_if("'commented' != 'COMMENTED'", {}), False)
+        self.assertIs(_eval_gha_if("'it''s' == 'IT''S'", {}), True)
+        self.assertIs(
+            _eval_gha_if("${{ github.event_name == 'issues' }}", {"github": {"event_name": "issues"}}),
+            True,
+        )
+        self.assertEqual(
+            _eval_gha_expr("a || b || c || 'fallback' || 'ignored'", {"a": "", "b": None, "c": 0}),
+            "fallback",
+        )
+        self.assertEqual(
+            _eval_gha_template("prefix-${{ a || '}}' }}", {"a": ""}),
+            "prefix-}}",
+        )
+
+    def test_evaluator_fails_closed_on_malformed_or_unsupported_syntax(self) -> None:
+        for bad_if in (
+            "",
+            "   ",
+            None,
+            "github.event_name = 'issues'",
+            "github.event_name == \"issues\"",
+            "true | false",
+            "true & false",
+            "always()",
+            "(true",
+            "true false",
+            "${{ true }} && false",
+            "${{ true",
+        ):
+            with self.subTest(bad_if=bad_if):
+                with self.assertRaises(ValueError):
+                    _eval_gha_if(bad_if, {})
+
+        with self.assertRaises(ValueError):
+            _eval_gha_template("prefix-${{ github.event.pull_request", {})
+        with self.assertRaises(ValueError):
+            _eval_gha_template("prefix-${{ github.event }}", {"github": {"event": {"a": 1}}})
+
+    def test_assert_no_gha_expressions_detects_nested_interpolations(self) -> None:
+        _assert_no_gha_expressions({"a": "plain", "b": [1, "ok"]}, "clean")
+        for bad_obj in (
+            "${{ github.event.issue.title }}",
+            ["safe", "${{ inputs.x }}"],
+            {"nested": {"env_var": "prefix-${{ github.actor }}"}},
+            {"${{ github.actor }}": "value"},
+        ):
+            with self.subTest(bad_obj=bad_obj):
+                with self.assertRaises(AssertionError):
+                    _assert_no_gha_expressions(bad_obj, "probe")
+
+    def test_deliberate_break_mutations_are_rejected_by_guard_event_tables(self) -> None:
+        signal_doc = load_yaml_file(PR_REVIEW_SIGNAL_WORKFLOW_PATH)
+        triage_doc = load_yaml_file(TRIAGE_WORKFLOW_PATH)
+
+        signal_if = signal_doc["jobs"]["signal-pr-review"]["if"]
+        signal_if_mutations = (
+            ("invert maintainer login check", signal_if.replace("== 'richardzip'", "!= 'richardzip'")),
+            ("invert commented check", signal_if.replace("!= 'commented'", "== 'commented'")),
+            ("invert dismissed check", signal_if.replace("== 'dismissed'", "!= 'dismissed'")),
+            ("replace OR with AND", signal_if.replace("||", "&&")),
+            ("replace AND with OR", signal_if.replace("&&", "||")),
+            ("drop maintainer check", "(github.event.action == 'dismissed' || github.event.review.state != 'commented')"),
+            ("drop dismissed check", "github.event.review.state != 'commented' && github.event.review.user.login == 'richardzip'"),
+        )
+        for label, mutated in signal_if_mutations:
+            with self.subTest(guard="signal-pr-review.if", mutation=label):
+                self.assertNotEqual(mutated, signal_if)
+                self.assertTrue(
+                    any(_eval_gha_if(mutated, env) is not expected for _, env, expected in PR_REVIEW_SIGNAL_IF_CASES),
+                    f"Mutation {label!r} was not caught by PR_REVIEW_SIGNAL_IF_CASES",
+                )
+
+        auto_assign_if = triage_doc["jobs"]["auto-assign"]["if"]
+        auto_assign_mutations = (
+            ("drop issues branch", "github.event_name == 'pull_request_target' && (github.event.action == 'opened' || github.event.action == 'reopened')"),
+            ("drop pull_request_target check", "github.event_name == 'issues' || (github.event.action == 'opened' || github.event.action == 'reopened')"),
+            ("drop opened action", auto_assign_if.replace("github.event.action == 'opened' || ", "")),
+            ("drop reopened action", auto_assign_if.replace(" || github.event.action == 'reopened'", "")),
+            ("drop action restriction", "github.event_name == 'issues' || github.event_name == 'pull_request_target'"),
+            ("replace AND with OR", auto_assign_if.replace("&&", "||")),
+        )
+        for label, mutated in auto_assign_mutations:
+            with self.subTest(guard="auto-assign.if", mutation=label):
+                self.assertNotEqual(mutated, auto_assign_if)
+                self.assertTrue(
+                    any(_eval_gha_if(mutated, env) is not expected for _, env, expected in AUTO_ASSIGN_IF_CASES),
+                    f"Mutation {label!r} was not caught by AUTO_ASSIGN_IF_CASES",
+                )
+
+        eval_if = triage_doc["jobs"]["evaluate-external-pr-approval"]["if"]
+        eval_if_mutations = (
+            ("drop pull_request_target", eval_if.replace("github.event_name == 'pull_request_target' || ", "")),
+            ("drop workflow_dispatch", eval_if.replace("github.event_name == 'workflow_dispatch' || ", "")),
+            ("drop workflow_run branch", "github.event_name == 'pull_request_target' || github.event_name == 'workflow_dispatch'"),
+            ("drop workflow_run event_name check", re.sub(r"github\.event_name == 'workflow_run'\s*&&\s*", "", eval_if)),
+            ("drop pull_request_review check", re.sub(r"github\.event\.workflow_run\.event == 'pull_request_review'\s*&&\s*", "", eval_if)),
+            ("drop conclusion != skipped", re.sub(r"&&\s*github\.event\.workflow_run\.conclusion != 'skipped'", "", eval_if)),
+            ("invert conclusion != skipped", eval_if.replace("!= 'skipped'", "== 'skipped'")),
+        )
+        for label, mutated in eval_if_mutations:
+            with self.subTest(guard="evaluate-external-pr-approval.if", mutation=label):
+                self.assertNotEqual(mutated, eval_if)
+                self.assertTrue(
+                    any(_eval_gha_if(mutated, env) is not expected for _, env, expected in EVAL_APPROVAL_IF_CASES),
+                    f"Mutation {label!r} was not caught by EVAL_APPROVAL_IF_CASES",
+                )
+
+        triage_group = triage_doc["concurrency"]["group"]
+        group_mutations = (
+            (
+                "swap pull_request.head.sha and workflow_run.head_sha",
+                "triage-and-review-gate-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.event.issue.number || inputs.pull_number || github.run_id }}",
+            ),
+            ("drop pull_request.head.sha", triage_group.replace("github.event.pull_request.head.sha ||", "")),
+            ("drop workflow_run.head_sha", triage_group.replace("github.event.workflow_run.head_sha ||", "")),
+            ("drop issue.number", triage_group.replace("github.event.issue.number ||", "")),
+            ("drop inputs.pull_number", triage_group.replace("inputs.pull_number ||", "")),
+            ("drop github.run_id", re.sub(r"\|\|\s*github\.run_id", "", triage_group)),
+        )
+        for label, mutated in group_mutations:
+            with self.subTest(guard="triage.concurrency.group", mutation=label):
+                self.assertNotEqual(mutated, triage_group)
+                self.assertTrue(
+                    any(_eval_gha_template(mutated, env) != expected for _, env, expected in TRIAGE_CONCURRENCY_CASES),
+                    f"Mutation {label!r} was not caught by TRIAGE_CONCURRENCY_CASES",
+                )
+
+        signal_group = signal_doc["concurrency"]["group"]
+        self.assertTrue(
+            any(
+                _eval_gha_template("pr-review-signal-static", env) != expected
+                for _, env, expected in PR_REVIEW_SIGNAL_CONCURRENCY_CASES
+            )
+        )
+        self.assertNotEqual(signal_group, "pr-review-signal-static")
 
 
 if __name__ == "__main__":

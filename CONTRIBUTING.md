@@ -14,7 +14,7 @@ All participants are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md
 - **Python 3** (for repository hygiene guard scripts)
 - **JDK 17+** (for TLA+/TLC formal verification via `./scripts/check_tla.sh`)
 - **Docker** (or a compatible container runtime, for SQL Server & Redis integration tests and the example app)
-- **Node.js 22+ & npm** (when working on `example/livedocs-client`)
+- **Node.js 22+ & npm** (for workflow tests in `scripts/test_triage_workflow.py` and `example/livedocs-client`)
 
 ## Development Workflow
 
@@ -24,19 +24,20 @@ All participants are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md
 4. Implement your change and update relevant documentation (`README.md`, `docs/`, `CHANGELOG.md`, XML doc comments).
 5. If your change affects replication protocol, checkpointing, authorization, or subscription semantics, update `formal/replication-protocol/RxDBReplicationProtocol.tla` (and configs/docs as needed) and verify with `./scripts/check_tla.sh`.
 6. Sign every commit (`git commit -S`) — branch protection on `main` enforces signed commits.
-7. Open a pull request against `main` using a [Conventional Commits](https://www.conventionalcommits.org/) title (e.g., `feat: ...`, `fix: ...`, `docs: ...`, `fix!: ...` for breaking changes). Pull requests are squash-merged, so the PR title becomes the commit message on `main`.
+7. Open a pull request against `main` using a [Conventional Commits](https://www.conventionalcommits.org/) title (e.g., `feat: ...`, `fix: ...`, `docs: ...`, `fix!: ...` for breaking changes). Pull requests are squash-merged, so the PR title becomes the commit message on `main`, and pull requests from forks or non-maintainer authors require maintainer approval on the current `HEAD` commit (see [GOVERNANCE.md](GOVERNANCE.md#merge--quality-gates)).
 
 ## Local Verification
 
 Run these checks from the repository root before opening or updating a pull request:
 
 ```bash
-# 1. NuGet lockfile bijection, tracked-secret, and coverage gate guards
+# 1. NuGet lockfile bijection, tracked-secret, coverage gate, and workflow guards
 python3 -B -m unittest scripts/test_check_nuget_lockfiles.py
 python3 -B scripts/check-nuget-lockfiles.py
 python3 -B -m unittest scripts/test_check_tracked_secrets.py
 python3 -B scripts/check-tracked-secrets.py
 python3 -B -m unittest scripts/test_check_coverage.py
+python3 -B -m unittest scripts/test_triage_workflow.py
 
 # 2. Locked restore, zero-warning Release build, and NuGet pack check
 dotnet restore --locked-mode

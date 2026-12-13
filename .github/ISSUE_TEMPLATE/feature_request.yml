@@ -3,6 +3,8 @@ description: Propose a new feature, API enhancement, or protocol improvement for
 title: "feat: "
 labels:
   - feat
+assignees:
+  - richardzip
 body:
   - type: markdown
     attributes:

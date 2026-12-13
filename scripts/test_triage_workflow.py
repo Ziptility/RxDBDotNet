@@ -780,131 +780,194 @@ def _run_workflow_script(
 
 PR_REVIEW_SIGNAL_CONCURRENCY_CASES: tuple[tuple[str, dict[str, Any], str], ...] = (
     (
-        "pr 42",
-        {"github": {"event": {"pull_request": {"number": 42}}}},
-        "pr-review-signal-42",
+        "pull_request on pr 42",
+        {"github": {"event_name": "pull_request", "event": {"pull_request": {"number": 42}}}},
+        "pr-signal-pull_request-42",
     ),
     (
-        "pr 999",
-        {"github": {"event": {"pull_request": {"number": 999}}}},
-        "pr-review-signal-999",
+        "pull_request_review on pr 999",
+        {"github": {"event_name": "pull_request_review", "event": {"pull_request": {"number": 999}}}},
+        "pr-signal-pull_request_review-999",
     ),
 )
 
 PR_REVIEW_SIGNAL_IF_CASES: tuple[tuple[str, dict[str, Any], bool], ...] = (
     (
+        "pull_request opened by external contributor",
+        {"github": {"event_name": "pull_request", "event": {"action": "opened"}}},
+        True,
+    ),
+    (
+        "pull_request synchronize",
+        {"github": {"event_name": "pull_request", "event": {"action": "synchronize"}}},
+        True,
+    ),
+    (
+        "pull_request reopened",
+        {"github": {"event_name": "pull_request", "event": {"action": "reopened"}}},
+        True,
+    ),
+    (
         "maintainer submitted approved",
-        {"github": {"event": {"action": "submitted", "review": {"state": "approved", "user": {"login": MAINTAINER}}}}},
+        {
+            "github": {
+                "event_name": "pull_request_review",
+                "event": {"action": "submitted", "review": {"state": "approved", "user": {"login": MAINTAINER}}},
+            }
+        },
         True,
     ),
     (
         "maintainer submitted uppercase APPROVED mixed-case login",
-        {"github": {"event": {"action": "submitted", "review": {"state": "APPROVED", "user": {"login": "RichardZip"}}}}},
+        {
+            "github": {
+                "event_name": "pull_request_review",
+                "event": {"action": "submitted", "review": {"state": "APPROVED", "user": {"login": "RichardZip"}}},
+            }
+        },
         True,
     ),
     (
         "maintainer submitted changes_requested",
-        {"github": {"event": {"action": "submitted", "review": {"state": "changes_requested", "user": {"login": MAINTAINER}}}}},
+        {
+            "github": {
+                "event_name": "pull_request_review",
+                "event": {"action": "submitted", "review": {"state": "changes_requested", "user": {"login": MAINTAINER}}},
+            }
+        },
         True,
     ),
     (
         "maintainer dismissed with dismissed state",
-        {"github": {"event": {"action": "dismissed", "review": {"state": "dismissed", "user": {"login": MAINTAINER}}}}},
+        {
+            "github": {
+                "event_name": "pull_request_review",
+                "event": {"action": "dismissed", "review": {"state": "dismissed", "user": {"login": MAINTAINER}}},
+            }
+        },
         True,
     ),
     (
         "maintainer dismissed even if review state is commented",
-        {"github": {"event": {"action": "dismissed", "review": {"state": "commented", "user": {"login": MAINTAINER}}}}},
+        {
+            "github": {
+                "event_name": "pull_request_review",
+                "event": {"action": "dismissed", "review": {"state": "commented", "user": {"login": MAINTAINER}}},
+            }
+        },
         True,
     ),
     (
         "maintainer submitted commented is skipped",
-        {"github": {"event": {"action": "submitted", "review": {"state": "commented", "user": {"login": MAINTAINER}}}}},
+        {
+            "github": {
+                "event_name": "pull_request_review",
+                "event": {"action": "submitted", "review": {"state": "commented", "user": {"login": MAINTAINER}}},
+            }
+        },
         False,
     ),
     (
         "maintainer submitted uppercase COMMENTED is skipped",
-        {"github": {"event": {"action": "submitted", "review": {"state": "COMMENTED", "user": {"login": MAINTAINER}}}}},
+        {
+            "github": {
+                "event_name": "pull_request_review",
+                "event": {"action": "submitted", "review": {"state": "COMMENTED", "user": {"login": MAINTAINER}}},
+            }
+        },
         False,
     ),
     (
         "external submitted approved is skipped",
-        {"github": {"event": {"action": "submitted", "review": {"state": "approved", "user": {"login": "external-contributor"}}}}},
+        {
+            "github": {
+                "event_name": "pull_request_review",
+                "event": {"action": "submitted", "review": {"state": "approved", "user": {"login": "external-contributor"}}},
+            }
+        },
         False,
     ),
     (
         "external dismissed is skipped",
-        {"github": {"event": {"action": "dismissed", "review": {"state": "dismissed", "user": {"login": "external-contributor"}}}}},
+        {
+            "github": {
+                "event_name": "pull_request_review",
+                "event": {"action": "dismissed", "review": {"state": "dismissed", "user": {"login": "external-contributor"}}},
+            }
+        },
         False,
     ),
     (
         "bot submitted changes_requested is skipped",
-        {"github": {"event": {"action": "submitted", "review": {"state": "changes_requested", "user": {"login": "dependabot[bot]"}}}}},
+        {
+            "github": {
+                "event_name": "pull_request_review",
+                "event": {"action": "submitted", "review": {"state": "changes_requested", "user": {"login": "dependabot[bot]"}}},
+            }
+        },
         False,
     ),
     (
         "missing reviewer login is skipped",
-        {"github": {"event": {"action": "submitted", "review": {"state": "approved", "user": {}}}}},
+        {
+            "github": {
+                "event_name": "pull_request_review",
+                "event": {"action": "submitted", "review": {"state": "approved", "user": {}}},
+            }
+        },
+        False,
+    ),
+    (
+        "unrelated event with maintainer review payload is skipped",
+        {
+            "github": {
+                "event_name": "push",
+                "event": {"action": "submitted", "review": {"state": "approved", "user": {"login": MAINTAINER}}},
+            }
+        },
         False,
     ),
 )
 
 TRIAGE_CONCURRENCY_CASES: tuple[tuple[str, dict[str, Any], str], ...] = (
     (
-        "pull_request.head.sha takes top precedence",
-        {
-            "github": {
-                "run_id": "999",
-                "event": {
-                    "pull_request": {"head": {"sha": SHA_1}},
-                    "workflow_run": {"head_sha": SHA_2},
-                    "issue": {"number": 77},
-                },
-            },
-            "inputs": {"pull_number": "88"},
-        },
-        f"triage-and-review-gate-{SHA_1}",
-    ),
-    (
-        "workflow_run.head_sha fallback when pull_request.head.sha absent",
+        "workflow_run.head_sha takes top precedence",
         {
             "github": {
                 "run_id": "999",
                 "event": {
                     "workflow_run": {"head_sha": SHA_2},
                     "issue": {"number": 77},
+                    "inputs": {"pull_number": "88"},
                 },
             },
-            "inputs": {"pull_number": "88"},
         },
         f"triage-and-review-gate-{SHA_2}",
     ),
     (
-        "issue.number fallback when commit SHAs absent",
+        "issue.number fallback when workflow_run.head_sha absent",
         {
             "github": {
                 "run_id": "999",
                 "event": {
                     "issue": {"number": 77},
+                    "inputs": {"pull_number": "88"},
                 },
             },
-            "inputs": {"pull_number": "88"},
         },
         "triage-and-review-gate-77",
     ),
     (
-        "inputs.pull_number fallback for targeted workflow_dispatch",
+        "github.event.inputs.pull_number fallback for targeted workflow_dispatch",
         {
-            "github": {"run_id": "999", "event": {}},
-            "inputs": {"pull_number": "88"},
+            "github": {"run_id": "999", "event": {"inputs": {"pull_number": "88"}}},
         },
         "triage-and-review-gate-88",
     ),
     (
         "github.run_id fallback for blank workflow_dispatch",
         {
-            "github": {"run_id": "999", "event": {}},
-            "inputs": {"pull_number": ""},
+            "github": {"run_id": "999", "event": {"inputs": {"pull_number": ""}}},
         },
         "triage-and-review-gate-999",
     ),
@@ -912,21 +975,57 @@ TRIAGE_CONCURRENCY_CASES: tuple[tuple[str, dict[str, Any], str], ...] = (
 
 AUTO_ASSIGN_IF_CASES: tuple[tuple[str, dict[str, Any], bool], ...] = (
     ("issues opened", {"github": {"event_name": "issues", "event": {"action": "opened"}}}, True),
-    ("pull_request_target opened", {"github": {"event_name": "pull_request_target", "event": {"action": "opened"}}}, True),
-    ("pull_request_target reopened", {"github": {"event_name": "pull_request_target", "event": {"action": "reopened"}}}, True),
-    ("pull_request_target synchronize skipped", {"github": {"event_name": "pull_request_target", "event": {"action": "synchronize"}}}, False),
-    ("pull_request_target closed skipped", {"github": {"event_name": "pull_request_target", "event": {"action": "closed"}}}, False),
-    ("workflow_run completed skipped", {"github": {"event_name": "workflow_run", "event": {"action": "completed"}}}, False),
-    ("workflow_run opened skipped", {"github": {"event_name": "workflow_run", "event": {"action": "opened"}}}, False),
+    (
+        "workflow_run pull_request success",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request", "conclusion": "success"}}}},
+        True,
+    ),
+    (
+        "workflow_run pull_request failure",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request", "conclusion": "failure"}}}},
+        True,
+    ),
+    (
+        "workflow_run pull_request skipped is rejected",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request", "conclusion": "skipped"}}}},
+        False,
+    ),
+    (
+        "workflow_run pull_request_review is rejected",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request_review", "conclusion": "success"}}}},
+        False,
+    ),
+    (
+        "workflow_run push is rejected",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "push", "conclusion": "success"}}}},
+        False,
+    ),
     ("workflow_dispatch skipped", {"github": {"event_name": "workflow_dispatch", "event": {}}}, False),
-    ("pull_request opened skipped", {"github": {"event_name": "pull_request", "event": {"action": "opened"}}}, False),
+    ("pull_request direct skipped", {"github": {"event_name": "pull_request", "event": {"action": "opened"}}}, False),
+    (
+        "non-workflow_run event with pull_request workflow_run payload is rejected",
+        {"github": {"event_name": "pull_request", "event": {"workflow_run": {"event": "pull_request", "conclusion": "success"}}}},
+        False,
+    ),
 )
 
 EVAL_APPROVAL_IF_CASES: tuple[tuple[str, dict[str, Any], bool], ...] = (
-    ("pull_request_target opened", {"github": {"event_name": "pull_request_target", "event": {"action": "opened"}}}, True),
-    ("pull_request_target synchronize", {"github": {"event_name": "pull_request_target", "event": {"action": "synchronize"}}}, True),
-    ("pull_request_target reopened", {"github": {"event_name": "pull_request_target", "event": {"action": "reopened"}}}, True),
     ("workflow_dispatch", {"github": {"event_name": "workflow_dispatch", "event": {}}}, True),
+    (
+        "workflow_run pull_request success",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request", "conclusion": "success"}}}},
+        True,
+    ),
+    (
+        "workflow_run pull_request failure",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request", "conclusion": "failure"}}}},
+        True,
+    ),
+    (
+        "workflow_run pull_request skipped is rejected",
+        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request", "conclusion": "skipped"}}}},
+        False,
+    ),
     (
         "workflow_run pull_request_review success",
         {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request_review", "conclusion": "success"}}}},
@@ -945,11 +1044,6 @@ EVAL_APPROVAL_IF_CASES: tuple[tuple[str, dict[str, Any], bool], ...] = (
     (
         "workflow_run push success is rejected",
         {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "push", "conclusion": "success"}}}},
-        False,
-    ),
-    (
-        "workflow_run pull_request success is rejected",
-        {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"event": "pull_request", "conclusion": "success"}}}},
         False,
     ),
     ("issues opened is rejected", {"github": {"event_name": "issues", "event": {"action": "opened"}}}, False),
@@ -1016,13 +1110,15 @@ class TriageConfigAndWorkflowSecurityTests(unittest.TestCase):
     def test_pr_review_signal_workflow_is_zero_privilege_and_hardened(self) -> None:
         doc = load_yaml_file(PR_REVIEW_SIGNAL_WORKFLOW_PATH)
 
-        self.assertEqual(doc.get("name"), "PR Review Signal")
+        self.assertEqual(doc.get("name"), "PR Signal")
         self.assertEqual(doc.get("permissions"), {})
         _assert_no_gha_expressions(doc.get("env"), "pr-review-signal.env")
 
         triggers = doc.get("on", {})
-        self.assertEqual(set(triggers.keys()), {"pull_request_review"})
+        self.assertEqual(set(triggers.keys()), {"pull_request", "pull_request_review"})
+        self.assertEqual(triggers["pull_request"]["types"], ["opened", "synchronize", "reopened"])
         self.assertEqual(triggers["pull_request_review"]["types"], ["submitted", "dismissed"])
+        self.assertNotIn("pull_request_target", triggers)
 
         concurrency = doc.get("concurrency", {})
         self.assertIs(concurrency.get("cancel-in-progress"), False)
@@ -1033,15 +1129,15 @@ class TriageConfigAndWorkflowSecurityTests(unittest.TestCase):
         )
 
         jobs = doc.get("jobs", {})
-        self.assertEqual(set(jobs.keys()), {"signal-pr-review"})
-        job = jobs["signal-pr-review"]
+        self.assertEqual(set(jobs.keys()), {"signal-pr-event"})
+        job = jobs["signal-pr-event"]
         self.assertNotIn("uses", job)
         self.assertNotIn("permissions", job)
-        _assert_no_gha_expressions(job.get("env"), "signal-pr-review.env")
+        _assert_no_gha_expressions(job.get("env"), "signal-pr-event.env")
         self._assert_if_guard_matches_table(
             job.get("if"),
             PR_REVIEW_SIGNAL_IF_CASES,
-            "signal-pr-review.if",
+            "signal-pr-event.if",
         )
 
         steps = job.get("steps")
@@ -1053,9 +1149,9 @@ class TriageConfigAndWorkflowSecurityTests(unittest.TestCase):
             run_body = step.get("run")
             self.assertIsInstance(run_body, str)
             self.assertTrue(run_body.strip())
-            _assert_no_gha_expressions(run_body, f"signal-pr-review.steps[{idx}].run")
-            _assert_no_gha_expressions(step.get("with"), f"signal-pr-review.steps[{idx}].with")
-            _assert_no_gha_expressions(step.get("env"), f"signal-pr-review.steps[{idx}].env")
+            _assert_no_gha_expressions(run_body, f"signal-pr-event.steps[{idx}].run")
+            _assert_no_gha_expressions(step.get("with"), f"signal-pr-event.steps[{idx}].with")
+            _assert_no_gha_expressions(step.get("env"), f"signal-pr-event.steps[{idx}].env")
 
     def test_triage_workflow_structure_permissions_and_pinning(self) -> None:
         doc = load_yaml_file(TRIAGE_WORKFLOW_PATH)
@@ -1064,20 +1160,17 @@ class TriageConfigAndWorkflowSecurityTests(unittest.TestCase):
         self.assertEqual(doc.get("permissions"), {})
         _assert_no_gha_expressions(doc.get("env"), "triage-and-review-gate.env")
 
-        # Triggers: all run on trusted default branch (issues, pull_request_target, workflow_run, workflow_dispatch).
+        # Triggers: all run on trusted default branch without pull_request_target
+        # (blocked by default on public repositories).
         triggers = doc.get("on", {})
         self.assertEqual(
             set(triggers.keys()),
-            {"issues", "pull_request_target", "workflow_run", "workflow_dispatch"},
+            {"issues", "workflow_run", "workflow_dispatch"},
         )
         self.assertEqual(triggers["issues"]["types"], ["opened"])
-        self.assertEqual(
-            triggers["pull_request_target"]["types"],
-            ["opened", "synchronize", "reopened"],
-        )
-        self.assertEqual(triggers["workflow_run"]["workflows"], ["PR Review Signal"])
+        self.assertEqual(triggers["workflow_run"]["workflows"], ["PR Signal"])
         self.assertEqual(triggers["workflow_run"]["types"], ["completed"])
-        # Must NOT directly trigger on pull_request_review (fork PRs receive read-only GITHUB_TOKEN).
+        self.assertNotIn("pull_request_target", triggers)
         self.assertNotIn("pull_request_review", triggers)
         self.assertNotIn("pull_request", triggers)
 
@@ -1089,10 +1182,6 @@ class TriageConfigAndWorkflowSecurityTests(unittest.TestCase):
             group_expr,
             TRIAGE_CONCURRENCY_CASES,
             "triage-and-review-gate.concurrency.group",
-        )
-        self.assertEqual(
-            _eval_gha_template(group_expr, {"github": {"event": {"pull_request": {"head": {"sha": SHA_1}}}}}),
-            _eval_gha_template(group_expr, {"github": {"event": {"workflow_run": {"head_sha": SHA_1}}}}),
         )
 
         # Per-job permissions, event guards, and action SHA pinning.
@@ -1214,10 +1303,16 @@ class AutoAssignScriptBehaviorTests(unittest.TestCase):
         res = _run_workflow_script(
             self.script,
             context={
-                "eventName": "pull_request_target",
+                "eventName": "workflow_run",
                 "repo": {"owner": "Ziptility", "repo": "RxDBDotNet"},
-                "issue": {"number": 202},
-                "payload": {"pull_request": {"number": 202}},
+                "payload": {
+                    "workflow_run": {
+                        "event": "pull_request",
+                        "conclusion": "success",
+                        "pull_requests": [{"number": 202}],
+                        "head_sha": SHA_1,
+                    }
+                },
             },
             api_fixtures={
                 "pullsByNumber": {
@@ -1225,50 +1320,73 @@ class AutoAssignScriptBehaviorTests(unittest.TestCase):
                         "number": 202,
                         "state": "open",
                         "user": {"login": "RichardZip"},
+                        "assignees": [],
                         "requested_reviewers": [],
                     }
                 }
             },
         )
         self.assertTrue(res["ok"], res)
-        self.assertEqual(len(res["calls"]["addAssignees"]), 1)
+        self.assertEqual(
+            res["calls"]["addAssignees"],
+            [{"owner": "Ziptility", "repo": "RxDBDotNet", "issue_number": 202, "assignees": [MAINTAINER]}],
+        )
         self.assertEqual(res["calls"]["requestReviewers"], [])
 
-    def test_external_pr_assigns_and_requests_maintainer_review(self) -> None:
+    def test_external_fork_pr_resolves_redacted_pull_requests_assigns_and_requests_review(self) -> None:
+        fork_pr = {
+            "number": 203,
+            "state": "open",
+            "user": {"login": "external-contributor"},
+            "assignees": [],
+            "requested_reviewers": [],
+            "head": {"sha": SHA_1, "ref": "patch-1", "repo": {"full_name": "external-contributor/RxDBDotNet"}},
+        }
         res = _run_workflow_script(
             self.script,
             context={
-                "eventName": "pull_request_target",
+                "eventName": "workflow_run",
                 "repo": {"owner": "Ziptility", "repo": "RxDBDotNet"},
-                "issue": {"number": 203},
-                "payload": {"pull_request": {"number": 203}},
+                "payload": {
+                    "workflow_run": {
+                        "event": "pull_request",
+                        "conclusion": "success",
+                        "pull_requests": [],
+                        "head_sha": SHA_1,
+                        "head_branch": "patch-1",
+                        "head_repository": {"full_name": "external-contributor/RxDBDotNet"},
+                    }
+                },
             },
             api_fixtures={
-                "pullsByNumber": {
-                    "203": {
-                        "number": 203,
-                        "state": "open",
-                        "user": {"login": "external-contributor"},
-                        "requested_reviewers": [],
-                    }
-                }
+                "openPullsPages": [[fork_pr]],
+                "pullsByNumber": {"203": fork_pr},
             },
         )
         self.assertTrue(res["ok"], res)
-        self.assertEqual(len(res["calls"]["addAssignees"]), 1)
+        self.assertEqual(
+            res["calls"]["addAssignees"],
+            [{"owner": "Ziptility", "repo": "RxDBDotNet", "issue_number": 203, "assignees": [MAINTAINER]}],
+        )
         self.assertEqual(
             res["calls"]["requestReviewers"],
             [{"owner": "Ziptility", "repo": "RxDBDotNet", "pull_number": 203, "reviewers": [MAINTAINER]}],
         )
 
-    def test_external_pr_already_requested_skips_duplicate_review_request(self) -> None:
+    def test_external_pr_already_assigned_and_requested_skips_duplicate_writes(self) -> None:
         res = _run_workflow_script(
             self.script,
             context={
-                "eventName": "pull_request_target",
+                "eventName": "workflow_run",
                 "repo": {"owner": "Ziptility", "repo": "RxDBDotNet"},
-                "issue": {"number": 204},
-                "payload": {"pull_request": {"number": 204}},
+                "payload": {
+                    "workflow_run": {
+                        "event": "pull_request",
+                        "conclusion": "success",
+                        "pull_requests": [{"number": 204}],
+                        "head_sha": SHA_1,
+                    }
+                },
             },
             api_fixtures={
                 "pullsByNumber": {
@@ -1276,23 +1394,30 @@ class AutoAssignScriptBehaviorTests(unittest.TestCase):
                         "number": 204,
                         "state": "open",
                         "user": {"login": "dependabot[bot]"},
+                        "assignees": [{"login": "RichardZip"}],
                         "requested_reviewers": [{"login": "RichardZip"}],
                     }
                 }
             },
         )
         self.assertTrue(res["ok"], res)
-        self.assertEqual(len(res["calls"]["addAssignees"]), 1)
+        self.assertEqual(res["calls"]["addAssignees"], [])
         self.assertEqual(res["calls"]["requestReviewers"], [])
 
     def test_closed_pr_skips_review_request_cleanly(self) -> None:
         res = _run_workflow_script(
             self.script,
             context={
-                "eventName": "pull_request_target",
+                "eventName": "workflow_run",
                 "repo": {"owner": "Ziptility", "repo": "RxDBDotNet"},
-                "issue": {"number": 205},
-                "payload": {"pull_request": {"number": 205}},
+                "payload": {
+                    "workflow_run": {
+                        "event": "pull_request",
+                        "conclusion": "success",
+                        "pull_requests": [{"number": 205}],
+                        "head_sha": SHA_1,
+                    }
+                },
             },
             api_fixtures={
                 "pullsByNumber": {
@@ -1300,13 +1425,14 @@ class AutoAssignScriptBehaviorTests(unittest.TestCase):
                         "number": 205,
                         "state": "closed",
                         "user": {"login": "external-contributor"},
+                        "assignees": [],
                         "requested_reviewers": [],
                     }
                 }
             },
         )
         self.assertTrue(res["ok"], res)
-        self.assertEqual(len(res["calls"]["addAssignees"]), 1)
+        self.assertEqual(res["calls"]["addAssignees"], [])
         self.assertEqual(res["calls"]["requestReviewers"], [])
 
 
@@ -1341,18 +1467,28 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
             },
         }
 
-    def _eval_pr_target(
+    def _eval_pr_signal(
         self,
         pr: dict[str, Any],
         review_pages: list[list[dict[str, Any]]] | None = None,
+        *,
+        trigger_event: str = "pull_request",
     ) -> dict[str, Any]:
         pr_num = pr["number"]
+        head_sha = (pr.get("head") or {}).get("sha") or SHA_1
         return _run_workflow_script(
             self.script,
             context={
-                "eventName": "pull_request_target",
+                "eventName": "workflow_run",
                 "repo": {"owner": "Ziptility", "repo": "RxDBDotNet"},
-                "payload": {"pull_request": {"number": pr_num}},
+                "payload": {
+                    "workflow_run": {
+                        "event": trigger_event,
+                        "conclusion": "success",
+                        "pull_requests": [{"number": pr_num}],
+                        "head_sha": head_sha,
+                    }
+                },
             },
             api_fixtures={
                 "pullsByNumber": {str(pr_num): pr},
@@ -1366,7 +1502,7 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
             head_repo="ziptility/rxdbdotnet",
             base_repo="Ziptility/RxDBDotNet",
         )
-        res = self._eval_pr_target(pr)
+        res = self._eval_pr_signal(pr)
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["calls"]["listReviews"], [])
         self.assertEqual(len(res["calls"]["checksCreate"]), 1)
@@ -1383,37 +1519,37 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
             head_repo=f"{MAINTAINER}/RxDBDotNet",
             base_repo="Ziptility/RxDBDotNet",
         )
-        res = self._eval_pr_target(pr)
+        res = self._eval_pr_signal(pr)
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["calls"]["checksCreate"][0]["conclusion"], "failure")
 
     def test_deleted_fork_pr_by_maintainer_is_not_exempt_fail_closed(self) -> None:
         pr = self._make_pr(author=MAINTAINER, head_repo=None, base_repo="Ziptility/RxDBDotNet")
-        res = self._eval_pr_target(pr)
+        res = self._eval_pr_signal(pr)
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["calls"]["checksCreate"][0]["conclusion"], "failure")
 
     def test_missing_base_and_head_repo_never_false_matches_fail_closed(self) -> None:
         pr = self._make_pr(author=MAINTAINER, head_repo=None, base_repo=None)
-        res = self._eval_pr_target(pr)
+        res = self._eval_pr_signal(pr)
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["calls"]["checksCreate"][0]["conclusion"], "failure")
 
     def test_missing_head_sha_fails_closed(self) -> None:
         pr = self._make_pr(author=MAINTAINER, head_repo="Ziptility/RxDBDotNet", head_sha="")
-        res = self._eval_pr_target(pr)
+        res = self._eval_pr_signal(pr)
         self.assertFalse(res["ok"])
         self.assertIn("head.sha", res["error"])
         self.assertEqual(res["calls"]["checksCreate"], [])
 
     def test_closed_pr_exits_cleanly_without_check_run(self) -> None:
         pr = self._make_pr(state="closed")
-        res = self._eval_pr_target(pr)
+        res = self._eval_pr_signal(pr)
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["calls"]["checksCreate"], [])
 
     def test_external_pr_with_no_reviews_fails(self) -> None:
-        res = self._eval_pr_target(self._make_pr())
+        res = self._eval_pr_signal(self._make_pr())
         self.assertTrue(res["ok"], res)
         check = res["calls"]["checksCreate"][0]
         self.assertEqual(check["conclusion"], "failure")
@@ -1425,11 +1561,11 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
             head_repo="Ziptility/RxDBDotNet",
             base_repo="Ziptility/RxDBDotNet",
         )
-        before = self._eval_pr_target(pr)
+        before = self._eval_pr_signal(pr, trigger_event="pull_request")
         self.assertTrue(before["ok"], before)
         self.assertEqual(before["calls"]["checksCreate"][0]["conclusion"], "failure")
 
-        after = self._eval_pr_target(
+        after = self._eval_pr_signal(
             pr,
             review_pages=[
                 [
@@ -1442,12 +1578,13 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
                     }
                 ]
             ],
+            trigger_event="pull_request_review",
         )
         self.assertTrue(after["ok"], after)
         self.assertEqual(after["calls"]["checksCreate"][0]["conclusion"], "success")
 
     def test_approval_from_non_maintainer_fails(self) -> None:
-        res = self._eval_pr_target(
+        res = self._eval_pr_signal(
             self._make_pr(),
             review_pages=[
                 [
@@ -1465,7 +1602,7 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
         self.assertEqual(res["calls"]["checksCreate"][0]["conclusion"], "failure")
 
     def test_commented_or_pending_review_from_maintainer_fails(self) -> None:
-        res = self._eval_pr_target(
+        res = self._eval_pr_signal(
             self._make_pr(),
             review_pages=[
                 [
@@ -1490,7 +1627,7 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
         self.assertEqual(res["calls"]["checksCreate"][0]["conclusion"], "failure")
 
     def test_stale_commit_approval_from_maintainer_fails(self) -> None:
-        res = self._eval_pr_target(
+        res = self._eval_pr_signal(
             self._make_pr(head_sha=SHA_2),
             review_pages=[
                 [
@@ -1510,7 +1647,7 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
         self.assertIn("stale commit", check["output"]["summary"])
 
     def test_comment_after_approval_does_not_revoke_approval(self) -> None:
-        res = self._eval_pr_target(
+        res = self._eval_pr_signal(
             self._make_pr(head_sha=SHA_1),
             review_pages=[
                 [
@@ -1537,7 +1674,7 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
     def test_changes_requested_or_dismissed_after_approval_fails(self) -> None:
         for later_state in ("CHANGES_REQUESTED", "DISMISSED"):
             with self.subTest(later_state=later_state):
-                res = self._eval_pr_target(
+                res = self._eval_pr_signal(
                     self._make_pr(head_sha=SHA_1),
                     review_pages=[
                         [
@@ -1565,7 +1702,7 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
         self,
     ) -> None:
         # Newer numeric id on same timestamp is APPROVED -> success.
-        res_pass = self._eval_pr_target(
+        res_pass = self._eval_pr_signal(
             self._make_pr(head_sha=SHA_1),
             review_pages=[
                 [
@@ -1604,7 +1741,7 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
         self.assertEqual(res_pass["calls"]["checksCreate"][0]["conclusion"], "success")
 
         # Newer numeric id on same timestamp is CHANGES_REQUESTED -> failure.
-        res_fail = self._eval_pr_target(
+        res_fail = self._eval_pr_signal(
             self._make_pr(head_sha=SHA_1),
             review_pages=[
                 [
@@ -1648,7 +1785,7 @@ class ExternalPrApprovalGateBehaviorTests(unittest.TestCase):
                 "submitted_at": "2026-12-13T11:00:00Z",
             }
         ]
-        res = self._eval_pr_target(self._make_pr(head_sha=SHA_1), review_pages=[page1, page2])
+        res = self._eval_pr_signal(self._make_pr(head_sha=SHA_1), review_pages=[page1, page2])
         self.assertTrue(res["ok"], res)
         self.assertEqual(len(res["calls"]["listReviews"]), 3)  # page 1, page 2, empty page 3
         self.assertEqual(res["calls"]["checksCreate"][0]["conclusion"], "success")
@@ -2002,18 +2139,18 @@ class GitHubActionsExpressionEvaluatorTests(unittest.TestCase):
         signal_doc = load_yaml_file(PR_REVIEW_SIGNAL_WORKFLOW_PATH)
         triage_doc = load_yaml_file(TRIAGE_WORKFLOW_PATH)
 
-        signal_if = signal_doc["jobs"]["signal-pr-review"]["if"]
+        signal_if = signal_doc["jobs"]["signal-pr-event"]["if"]
         signal_if_mutations = (
+            ("drop pull_request branch", re.sub(r"github\.event_name == 'pull_request'\s*\|\|\s*", "", signal_if)),
+            ("drop pull_request_review event_name check", re.sub(r"github\.event_name == 'pull_request_review'\s*&&\s*", "", signal_if)),
             ("invert maintainer login check", signal_if.replace("== 'richardzip'", "!= 'richardzip'")),
             ("invert commented check", signal_if.replace("!= 'commented'", "== 'commented'")),
             ("invert dismissed check", signal_if.replace("== 'dismissed'", "!= 'dismissed'")),
-            ("replace OR with AND", signal_if.replace("||", "&&")),
-            ("replace AND with OR", signal_if.replace("&&", "||")),
-            ("drop maintainer check", "(github.event.action == 'dismissed' || github.event.review.state != 'commented')"),
-            ("drop dismissed check", "github.event.review.state != 'commented' && github.event.review.user.login == 'richardzip'"),
+            ("drop maintainer check", re.sub(r"\s*&&\s*github\.event\.review\.user\.login == 'richardzip'", "", signal_if)),
+            ("drop dismissed check", signal_if.replace("github.event.action == 'dismissed' || ", "")),
         )
         for label, mutated in signal_if_mutations:
-            with self.subTest(guard="signal-pr-review.if", mutation=label):
+            with self.subTest(guard="signal-pr-event.if", mutation=label):
                 self.assertNotEqual(mutated, signal_if)
                 self.assertTrue(
                     any(_eval_gha_if(mutated, env) is not expected for _, env, expected in PR_REVIEW_SIGNAL_IF_CASES),
@@ -2022,11 +2159,11 @@ class GitHubActionsExpressionEvaluatorTests(unittest.TestCase):
 
         auto_assign_if = triage_doc["jobs"]["auto-assign"]["if"]
         auto_assign_mutations = (
-            ("drop issues branch", "github.event_name == 'pull_request_target' && (github.event.action == 'opened' || github.event.action == 'reopened')"),
-            ("drop pull_request_target check", "github.event_name == 'issues' || (github.event.action == 'opened' || github.event.action == 'reopened')"),
-            ("drop opened action", auto_assign_if.replace("github.event.action == 'opened' || ", "")),
-            ("drop reopened action", auto_assign_if.replace(" || github.event.action == 'reopened'", "")),
-            ("drop action restriction", "github.event_name == 'issues' || github.event_name == 'pull_request_target'"),
+            ("drop issues branch", re.sub(r"github\.event_name == 'issues'\s*\|\|\s*", "", auto_assign_if)),
+            ("drop workflow_run event_name check", re.sub(r"github\.event_name == 'workflow_run'\s*&&\s*", "", auto_assign_if)),
+            ("drop workflow_run pull_request check", re.sub(r"github\.event\.workflow_run\.event == 'pull_request'\s*&&\s*", "", auto_assign_if)),
+            ("drop conclusion != skipped", re.sub(r"&&\s*github\.event\.workflow_run\.conclusion != 'skipped'", "", auto_assign_if)),
+            ("invert conclusion != skipped", auto_assign_if.replace("!= 'skipped'", "== 'skipped'")),
             ("replace AND with OR", auto_assign_if.replace("&&", "||")),
         )
         for label, mutated in auto_assign_mutations:
@@ -2039,11 +2176,11 @@ class GitHubActionsExpressionEvaluatorTests(unittest.TestCase):
 
         eval_if = triage_doc["jobs"]["evaluate-external-pr-approval"]["if"]
         eval_if_mutations = (
-            ("drop pull_request_target", eval_if.replace("github.event_name == 'pull_request_target' || ", "")),
             ("drop workflow_dispatch", eval_if.replace("github.event_name == 'workflow_dispatch' || ", "")),
-            ("drop workflow_run branch", "github.event_name == 'pull_request_target' || github.event_name == 'workflow_dispatch'"),
+            ("drop workflow_run branch", "github.event_name == 'workflow_dispatch'"),
             ("drop workflow_run event_name check", re.sub(r"github\.event_name == 'workflow_run'\s*&&\s*", "", eval_if)),
-            ("drop pull_request_review check", re.sub(r"github\.event\.workflow_run\.event == 'pull_request_review'\s*&&\s*", "", eval_if)),
+            ("drop pull_request check", re.sub(r"github\.event\.workflow_run\.event == 'pull_request'\s*\|\|\s*", "", eval_if)),
+            ("drop pull_request_review check", re.sub(r"\|\|\s*github\.event\.workflow_run\.event == 'pull_request_review'", "", eval_if)),
             ("drop conclusion != skipped", re.sub(r"&&\s*github\.event\.workflow_run\.conclusion != 'skipped'", "", eval_if)),
             ("invert conclusion != skipped", eval_if.replace("!= 'skipped'", "== 'skipped'")),
         )
@@ -2058,13 +2195,12 @@ class GitHubActionsExpressionEvaluatorTests(unittest.TestCase):
         triage_group = triage_doc["concurrency"]["group"]
         group_mutations = (
             (
-                "swap pull_request.head.sha and workflow_run.head_sha",
-                "triage-and-review-gate-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.event.issue.number || inputs.pull_number || github.run_id }}",
+                "swap workflow_run.head_sha and issue.number",
+                "triage-and-review-gate-${{ github.event.issue.number || github.event.workflow_run.head_sha || github.event.inputs.pull_number || github.run_id }}",
             ),
-            ("drop pull_request.head.sha", triage_group.replace("github.event.pull_request.head.sha ||", "")),
             ("drop workflow_run.head_sha", triage_group.replace("github.event.workflow_run.head_sha ||", "")),
             ("drop issue.number", triage_group.replace("github.event.issue.number ||", "")),
-            ("drop inputs.pull_number", triage_group.replace("inputs.pull_number ||", "")),
+            ("drop github.event.inputs.pull_number", triage_group.replace("github.event.inputs.pull_number ||", "")),
             ("drop github.run_id", re.sub(r"\|\|\s*github\.run_id", "", triage_group)),
         )
         for label, mutated in group_mutations:
@@ -2078,11 +2214,11 @@ class GitHubActionsExpressionEvaluatorTests(unittest.TestCase):
         signal_group = signal_doc["concurrency"]["group"]
         self.assertTrue(
             any(
-                _eval_gha_template("pr-review-signal-static", env) != expected
+                _eval_gha_template("pr-signal-static", env) != expected
                 for _, env, expected in PR_REVIEW_SIGNAL_CONCURRENCY_CASES
             )
         )
-        self.assertNotEqual(signal_group, "pr-review-signal-static")
+        self.assertNotEqual(signal_group, "pr-signal-static")
 
 
 if __name__ == "__main__":

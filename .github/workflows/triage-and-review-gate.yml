@@ -1,14 +1,13 @@
 name: Triage and External PR Approval Gate
 
-# Runs strictly from the trusted default branch without checking out repository
-# code and with zero untrusted expression interpolation in script blocks.
+# Runs strictly from the trusted default branch without pull_request_target,
+# without checking out repository code, and with zero untrusted expression
+# interpolation in script blocks.
 on:
   issues:
     types: [opened]
-  pull_request_target:
-    types: [opened, synchronize, reopened]
   workflow_run:
-    workflows: ["PR Review Signal"]
+    workflows: ["PR Signal"]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -21,10 +20,9 @@ on:
 concurrency:
   group: >-
     triage-and-review-gate-${{
-      github.event.pull_request.head.sha ||
       github.event.workflow_run.head_sha ||
       github.event.issue.number ||
-      inputs.pull_number ||
+      github.event.inputs.pull_number ||
       github.run_id
     }}
   cancel-in-progress: false
@@ -37,8 +35,9 @@ jobs:
     if: >-
       github.event_name == 'issues' ||
       (
-        github.event_name == 'pull_request_target' &&
-        (github.event.action == 'opened' || github.event.action == 'reopened')
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion != 'skipped'
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -52,71 +51,138 @@ jobs:
           script: |
             const MAINTAINER = 'richardzip';
             const { owner, repo } = context.repo;
-            const issueNumber =
-              context.payload.pull_request?.number ??
-              context.payload.issue?.number ??
-              context.issue?.number;
 
-            if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-              core.info('No valid issue or pull request number in event payload; skipping.');
+            async function resolveWorkflowRunPullNumbers(run) {
+              const directNumbers = Array.isArray(run?.pull_requests)
+                ? run.pull_requests
+                    .map((item) => item?.number)
+                    .filter((num) => Number.isInteger(num) && num > 0)
+                : [];
+              if (directNumbers.length > 0) {
+                return [...new Set(directNumbers)];
+              }
+
+              const headSha = typeof run?.head_sha === 'string' ? run.head_sha : '';
+              if (headSha.length === 0) {
+                core.info('workflow_run payload missing head_sha; skipping.');
+                return [];
+              }
+
+              const openPrs = await github.paginate(github.rest.pulls.list, {
+                owner,
+                repo,
+                state: 'open',
+                per_page: 100,
+              });
+
+              const shaMatches = openPrs.filter((item) => item?.head?.sha === headSha);
+              if (shaMatches.length <= 1) {
+                return shaMatches.map((item) => item.number);
+              }
+
+              const headRepoFullName = run?.head_repository?.full_name?.toLowerCase() ?? '';
+              const headBranch = typeof run?.head_branch === 'string' ? run.head_branch : '';
+              const narrowed = shaMatches.filter((item) => {
+                const repoOk =
+                  headRepoFullName.length === 0 ||
+                  item?.head?.repo?.full_name?.toLowerCase() === headRepoFullName;
+                const branchOk = headBranch.length === 0 || item?.head?.ref === headBranch;
+                return repoOk && branchOk;
+              });
+              return (narrowed.length > 0 ? narrowed : shaMatches).map((item) => item.number);
+            }
+
+            if (context.eventName === 'issues') {
+              const issueNumber = context.payload.issue?.number ?? context.issue?.number;
+              if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+                core.info('No valid issue number in event payload; skipping.');
+                return;
+              }
+              await github.rest.issues.addAssignees({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                assignees: [MAINTAINER],
+              });
+              core.info(`Assigned @${MAINTAINER} to #${issueNumber}.`);
               return;
             }
 
-            await github.rest.issues.addAssignees({
-              owner,
-              repo,
-              issue_number: issueNumber,
-              assignees: [MAINTAINER],
-            });
-            core.info(`Assigned @${MAINTAINER} to #${issueNumber}.`);
-
-            if (context.eventName !== 'pull_request_target') {
+            if (context.eventName !== 'workflow_run') {
+              core.info(`Unsupported event ${context.eventName}; skipping.`);
               return;
             }
 
-            const { data: livePr } = await github.rest.pulls.get({
-              owner,
-              repo,
-              pull_number: issueNumber,
-            });
-
-            if (livePr.state !== 'open') {
-              core.info(`PR #${issueNumber} is ${livePr.state}; skipping review request.`);
+            const pullNumbers = await resolveWorkflowRunPullNumbers(context.payload.workflow_run);
+            if (pullNumbers.length === 0) {
+              core.info('No matching open pull requests to assign.');
               return;
             }
 
-            const authorLogin = livePr.user?.login?.toLowerCase() ?? '';
-            if (authorLogin === MAINTAINER) {
-              core.info(`Skipping review request for maintainer PR #${issueNumber}.`);
-              return;
-            }
+            for (const pullNumber of pullNumbers) {
+              const { data: livePr } = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: pullNumber,
+              });
 
-            const alreadyRequested =
-              Array.isArray(livePr.requested_reviewers) &&
-              livePr.requested_reviewers.some(
-                (reviewer) => reviewer?.login?.toLowerCase() === MAINTAINER,
-              );
-            if (alreadyRequested) {
-              core.info(`@${MAINTAINER} is already a requested reviewer on PR #${issueNumber}.`);
-              return;
-            }
+              if (livePr.state !== 'open') {
+                core.info(`PR #${pullNumber} is ${livePr.state}; skipping assignment and review request.`);
+                continue;
+              }
 
-            await github.rest.pulls.requestReviewers({
-              owner,
-              repo,
-              pull_number: issueNumber,
-              reviewers: [MAINTAINER],
-            });
-            core.info(`Requested review from @${MAINTAINER} on PR #${issueNumber}.`);
+              const alreadyAssigned =
+                Array.isArray(livePr.assignees) &&
+                livePr.assignees.some(
+                  (assignee) => assignee?.login?.toLowerCase() === MAINTAINER,
+                );
+              if (!alreadyAssigned) {
+                await github.rest.issues.addAssignees({
+                  owner,
+                  repo,
+                  issue_number: pullNumber,
+                  assignees: [MAINTAINER],
+                });
+                core.info(`Assigned @${MAINTAINER} to PR #${pullNumber}.`);
+              } else {
+                core.info(`@${MAINTAINER} is already assigned to PR #${pullNumber}.`);
+              }
+
+              const authorLogin = livePr.user?.login?.toLowerCase() ?? '';
+              if (authorLogin === MAINTAINER) {
+                core.info(`Skipping review request for maintainer PR #${pullNumber}.`);
+                continue;
+              }
+
+              const alreadyRequested =
+                Array.isArray(livePr.requested_reviewers) &&
+                livePr.requested_reviewers.some(
+                  (reviewer) => reviewer?.login?.toLowerCase() === MAINTAINER,
+                );
+              if (alreadyRequested) {
+                core.info(`@${MAINTAINER} is already a requested reviewer on PR #${pullNumber}.`);
+                continue;
+              }
+
+              await github.rest.pulls.requestReviewers({
+                owner,
+                repo,
+                pull_number: pullNumber,
+                reviewers: [MAINTAINER],
+              });
+              core.info(`Requested review from @${MAINTAINER} on PR #${pullNumber}.`);
+            }
 
   evaluate-external-pr-approval:
     name: evaluate-external-pr-approval
     if: >-
-      github.event_name == 'pull_request_target' ||
       github.event_name == 'workflow_dispatch' ||
       (
         github.event_name == 'workflow_run' &&
-        github.event.workflow_run.event == 'pull_request_review' &&
+        (
+          github.event.workflow_run.event == 'pull_request' ||
+          github.event.workflow_run.event == 'pull_request_review'
+        ) &&
         github.event.workflow_run.conclusion != 'skipped'
       )
     runs-on: ubuntu-24.04
@@ -222,11 +288,6 @@ jobs:
             }
 
             async function resolveTargetPullNumbers() {
-              if (context.eventName === 'pull_request_target') {
-                const num = context.payload.pull_request?.number;
-                return Number.isInteger(num) && num > 0 ? [num] : [];
-              }
-
               if (context.eventName === 'workflow_dispatch') {
                 const rawInput = (context.payload.inputs?.pull_number ?? '').toString().trim();
                 if (rawInput.length > 0) {

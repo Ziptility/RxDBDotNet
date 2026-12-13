@@ -1,6 +1,6 @@
 ---
 name: rxdb-dotnet-verification
-description: End-to-end local verification runbook for Ziptility/RxDBDotNet covering lockfile, secret, and 100% coverage guards, Release build and NuGet pack, unit/CsCheck/Docker integration tests, TLA+/TLC model checking, and example client verification.
+description: End-to-end local verification runbook for Ziptility/RxDBDotNet covering lockfile, secret, 100% coverage, and workflow guards, Release build and NuGet pack, unit/CsCheck/Docker integration tests, TLA+/TLC model checking, and example client verification.
 ---
 
 # RxDBDotNet Verification Runbook
@@ -12,20 +12,12 @@ Run every applicable gate from the repository root before opening or updating a 
 - `.NET 8.0 SDK` (`dotnet --info`, pinned via `global.json`)
 - `python3` (`3.11+`)
 - `java` (`JDK 17+`, required for `./scripts/check_tla.sh`)
-- `node` (`22.x`) and `npm` (required for `example/livedocs-client`)
+- `node` (`22.x`) and `npm` (required for `scripts/test_triage_workflow.py` and `example/livedocs-client`)
 - Docker-compatible container runtime (required for `[Collection("DockerSetup")]` integration tests; export `DOCKER_HOST` if using a non-default socket)
 
-## 1. Repository Hygiene Guards
+## 1. Repository Hygiene & Workflow Guards
 
-Run all repository guard scripts and their unit tests:
-
-```bash
-python3 -B -m unittest scripts/test_check_nuget_lockfiles.py
-python3 -B scripts/check-nuget-lockfiles.py
-python3 -B -m unittest scripts/test_check_tracked_secrets.py
-python3 -B scripts/check-tracked-secrets.py
-python3 -B -m unittest scripts/test_check_coverage.py
-```
+Run every guard command listed under step 1 of [CONTRIBUTING.md](../../../CONTRIBUTING.md#local-verification) (requires `python3` and `node` `22.x`).
 
 If NuGet package references changed, regenerate lockfiles with `dotnet restore --force-evaluate` before running the bijection guard.
 

@@ -317,7 +317,11 @@ def _static_truthiness(node: ast.expr) -> bool | None:
     if isinstance(node, ast.Constant):
         return bool(node.value)
     if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-        return True if len(node.elts) > 0 else False
+        if len(node.elts) == 0:
+            return False
+        if any(not isinstance(elt, ast.Starred) for elt in node.elts):
+            return True
+        return None
     if isinstance(node, ast.Dict):
         if len(node.keys) == 0:
             return False
@@ -384,7 +388,9 @@ def _is_self_comparison(node: ast.expr) -> bool:
 
 
 def _get_call_arg(call: ast.Call, pos_index: int, kw_name: str) -> ast.expr | None:
-    if len(call.args) > pos_index:
+    if len(call.args) > pos_index and not any(
+        isinstance(arg, ast.Starred) for arg in call.args[: pos_index + 1]
+    ):
         return call.args[pos_index]
     for kw in call.keywords:
         if kw.arg == kw_name:
@@ -396,39 +402,74 @@ def _is_none_constant(node: ast.expr) -> bool:
     return isinstance(node, ast.Constant) and node.value is None
 
 
-def _always_raises(stmts: list[ast.stmt]) -> bool:
-    """Conservatively return True only when every non-exceptional path executes `raise`."""
+def _has_escaping_non_raising_exit(stmts: list[ast.stmt], *, in_loop: bool = False) -> bool:
+    """Return True if any statement can exit via return/break/continue outside nested scopes."""
     for stmt in stmts:
-        if isinstance(stmt, ast.Raise):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.Return):
             return True
+        if isinstance(stmt, (ast.Break, ast.Continue)):
+            if not in_loop:
+                return True
+            continue
         if isinstance(stmt, ast.If):
-            if stmt.orelse and _always_raises(stmt.body) and _always_raises(stmt.orelse):
+            if _has_escaping_non_raising_exit(stmt.body, in_loop=in_loop) or _has_escaping_non_raising_exit(
+                stmt.orelse, in_loop=in_loop
+            ):
+                return True
+        elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            if _has_escaping_non_raising_exit(stmt.body, in_loop=True) or _has_escaping_non_raising_exit(
+                stmt.orelse, in_loop=in_loop
+            ):
+                return True
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            if _has_escaping_non_raising_exit(stmt.body, in_loop=in_loop):
                 return True
         elif isinstance(stmt, TRY_NODE_TYPES):
-            if stmt.finalbody and _always_raises(stmt.finalbody):
+            if (
+                _has_escaping_non_raising_exit(stmt.body, in_loop=in_loop)
+                or any(_has_escaping_non_raising_exit(h.body, in_loop=in_loop) for h in stmt.handlers)
+                or _has_escaping_non_raising_exit(stmt.orelse, in_loop=in_loop)
+                or _has_escaping_non_raising_exit(stmt.finalbody, in_loop=in_loop)
+            ):
                 return True
-            body_or_else = _always_raises(stmt.body) or (bool(stmt.orelse) and _always_raises(stmt.orelse))
-            if body_or_else and stmt.handlers and all(_always_raises(h.body) for h in stmt.handlers):
+        elif hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+            if any(_has_escaping_non_raising_exit(case.body, in_loop=in_loop) for case in stmt.cases):
                 return True
-        elif isinstance(stmt, (ast.Return, ast.Break, ast.Continue)):
-            return False
     return False
 
 
-def _always_exits(stmts: list[ast.stmt]) -> bool:
-    """Conservatively return True only when control can never fall through past `stmts`."""
+def _always_raises(stmts: list[ast.stmt]) -> bool:
+    """Conservatively return True only when every path terminates by raising an exception."""
     for stmt in stmts:
-        if isinstance(stmt, (ast.Raise, ast.Return, ast.Break, ast.Continue)):
+        if isinstance(stmt, ast.Raise):
             return True
+        if isinstance(stmt, (ast.Return, ast.Break, ast.Continue)):
+            return False
         if isinstance(stmt, ast.If):
-            if stmt.orelse and _always_exits(stmt.body) and _always_exits(stmt.orelse):
+            if stmt.orelse and _always_raises(stmt.body) and _always_raises(stmt.orelse):
                 return True
+            if _has_escaping_non_raising_exit([stmt]):
+                return False
         elif isinstance(stmt, TRY_NODE_TYPES):
-            if stmt.finalbody and _always_exits(stmt.finalbody):
+            if stmt.finalbody:
+                if _always_raises(stmt.finalbody):
+                    return True
+                if _has_escaping_non_raising_exit(stmt.finalbody):
+                    return False
+            body_raises = _always_raises(stmt.body)
+            else_raises = (
+                bool(stmt.orelse)
+                and not _has_escaping_non_raising_exit(stmt.body)
+                and _always_raises(stmt.orelse)
+            )
+            if (body_raises or else_raises) and all(_always_raises(h.body) for h in stmt.handlers):
                 return True
-            body_or_else = _always_exits(stmt.body) or (bool(stmt.orelse) and _always_exits(stmt.orelse))
-            if body_or_else and stmt.handlers and all(_always_exits(h.body) for h in stmt.handlers):
-                return True
+            if _has_escaping_non_raising_exit([stmt]):
+                return False
+        elif _has_escaping_non_raising_exit([stmt]):
+            return False
     return False
 
 
@@ -467,7 +508,9 @@ def _check_assertions_and_handlers(tree: ast.Module, rel_posix: str) -> list[Fin
     findings: list[Finding] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Assert):
-            if isinstance(node.test, ast.Tuple) and len(node.test.elts) > 0:
+            if isinstance(node.test, ast.Tuple) and any(
+                not isinstance(elt, ast.Starred) for elt in node.test.elts
+            ):
                 findings.append(
                     Finding(
                         "vacuous-assert-tuple",
@@ -557,7 +600,10 @@ def _check_assertions_and_handlers(tree: ast.Module, rel_posix: str) -> list[Fin
                             )
                         )
                     elif isinstance(container, (ast.List, ast.Tuple, ast.Set)) and any(
-                        _is_pure_expr(elt) and _canonical_ast(elt) == member_canon for elt in container.elts
+                        not isinstance(elt, ast.Starred)
+                        and _is_pure_expr(elt)
+                        and _canonical_ast(elt) == member_canon
+                        for elt in container.elts
                     ):
                         findings.append(
                             Finding(
@@ -618,8 +664,10 @@ def _check_assertions_and_handlers(tree: ast.Module, rel_posix: str) -> list[Fin
                                 "except AssertionError swallows failure without unconditionally re-raising",
                             )
                         )
-                elif catches_broad and has_assertion_in_try and not prior_assertion_reraised:
-                    if not _always_raises(handler.body):
+                elif catches_broad:
+                    if _always_raises(handler.body):
+                        prior_assertion_reraised = True
+                    elif has_assertion_in_try and not prior_assertion_reraised:
                         findings.append(
                             Finding(
                                 "swallowed-assertion-error",
@@ -679,19 +727,26 @@ def _apply_import_stmt(
 ) -> None:
     if isinstance(stmt, ast.Import):
         for alias in stmt.names:
-            local = alias.asname or alias.name.split(".")[0]
-            bindings.discard_name(local)
-            if alias.name == "random":
-                bindings.random_modules.add(local)
-            elif alias.name == "importlib":
-                bindings.importlib_modules.add(local)
-            elif alias.name == "importlib.util":
-                if alias.asname:
-                    bindings.importlib_util_modules.add(alias.asname)
-                else:
-                    bindings.importlib_modules.add("importlib")
-            elif alias.name == "sys":
-                bindings.sys_modules.add(local)
+            if alias.asname:
+                local = alias.asname
+                bindings.discard_name(local)
+                if alias.name == "random":
+                    bindings.random_modules.add(local)
+                elif alias.name == "importlib":
+                    bindings.importlib_modules.add(local)
+                elif alias.name == "importlib.util":
+                    bindings.importlib_util_modules.add(local)
+                elif alias.name == "sys":
+                    bindings.sys_modules.add(local)
+            else:
+                top_pkg = alias.name.split(".", 1)[0]
+                bindings.discard_name(top_pkg)
+                if top_pkg == "random":
+                    bindings.random_modules.add(top_pkg)
+                elif top_pkg == "importlib":
+                    bindings.importlib_modules.add(top_pkg)
+                elif top_pkg == "sys":
+                    bindings.sys_modules.add(top_pkg)
     else:
         if stmt.level != 0 or stmt.module is None:
             return
@@ -782,10 +837,98 @@ def _registered_sys_module_targets(stmt: ast.stmt, bindings: _ImportBindings) ->
                 if val is not None and _is_pure_expr(val):
                     registered.add(_canonical_ast(val))
             elif call.func.attr == "update" and len(call.args) == 1 and isinstance(call.args[0], ast.Dict):
-                for val in call.args[0].values:
-                    if val is not None and _is_pure_expr(val):
+                for key, val in zip(call.args[0].keys, call.args[0].values):
+                    if key is not None and val is not None and _is_pure_expr(val):
                         registered.add(_canonical_ast(val))
     return registered
+
+
+def _classify_binding_value(value: ast.expr, bindings: _ImportBindings) -> tuple[str, str | None] | None:
+    if isinstance(value, ast.Name):
+        name = value.id
+        if name in bindings.random_modules:
+            return ("random_module", None)
+        if name in bindings.random_funcs:
+            return ("random_func", bindings.random_funcs[name])
+        if name in bindings.importlib_modules:
+            return ("importlib_module", None)
+        if name in bindings.importlib_util_modules:
+            return ("importlib_util_module", None)
+        if name in bindings.module_from_spec_names:
+            return ("module_from_spec", None)
+        if name in bindings.sys_modules:
+            return ("sys_module", None)
+        if name in bindings.sys_modules_dict_names:
+            return ("sys_modules_dict", None)
+        return None
+    if isinstance(value, ast.Attribute):
+        owner = value.value
+        if isinstance(owner, ast.Name):
+            if owner.id in bindings.random_modules:
+                return ("random_func", value.attr)
+            if owner.id in bindings.importlib_modules and value.attr == "util":
+                return ("importlib_util_module", None)
+            if owner.id in bindings.importlib_util_modules and value.attr == "module_from_spec":
+                return ("module_from_spec", None)
+            if owner.id in bindings.sys_modules and value.attr == "modules":
+                return ("sys_modules_dict", None)
+        elif (
+            isinstance(owner, ast.Attribute)
+            and owner.attr == "util"
+            and isinstance(owner.value, ast.Name)
+            and owner.value.id in bindings.importlib_modules
+            and value.attr == "module_from_spec"
+        ):
+            return ("module_from_spec", None)
+    return None
+
+
+def _apply_binding_alias(
+    name: str,
+    kind_info: tuple[str, str | None] | None,
+    bindings: _ImportBindings,
+) -> None:
+    bindings.discard_name(name)
+    if kind_info is None:
+        return
+    kind, detail = kind_info
+    if kind == "random_module":
+        bindings.random_modules.add(name)
+    elif kind == "random_func" and detail is not None:
+        bindings.random_funcs[name] = detail
+    elif kind == "importlib_module":
+        bindings.importlib_modules.add(name)
+    elif kind == "importlib_util_module":
+        bindings.importlib_util_modules.add(name)
+    elif kind == "module_from_spec":
+        bindings.module_from_spec_names.add(name)
+    elif kind == "sys_module":
+        bindings.sys_modules.add(name)
+    elif kind == "sys_modules_dict":
+        bindings.sys_modules_dict_names.add(name)
+
+
+def _apply_assignment(
+    targets: list[ast.expr],
+    value: ast.expr,
+    bindings: _ImportBindings,
+    current_unreg: set[str],
+) -> None:
+    creates_unreg = _is_module_from_spec_call(value, bindings) or (
+        _is_pure_expr(value) and _canonical_ast(value) in current_unreg
+    )
+    alias_info = _classify_binding_value(value, bindings)
+    for target in targets:
+        if isinstance(target, ast.Subscript) and _is_sys_modules_expr(target.value, bindings):
+            continue
+        if isinstance(target, ast.Name):
+            _apply_binding_alias(target.id, alias_info, bindings)
+        if _is_pure_expr(target):
+            target_canon = _canonical_ast(target)
+            if creates_unreg:
+                current_unreg.add(target_canon)
+            else:
+                current_unreg.discard(target_canon)
 
 
 def _check_random_in_expr(node: ast.AST, bindings: _ImportBindings, rel_posix: str, findings: list[Finding]) -> None:
@@ -910,17 +1053,46 @@ def _collect_param_names(args: ast.arguments) -> set[str]:
     return names
 
 
+@dataclass
+class _FlowResult:
+    fallthrough_unreg: set[str]
+    may_throw_unreg: set[str]
+    break_unreg: set[str]
+    continue_unreg: set[str]
+    can_fallthrough: bool
+    has_break: bool
+
+
+def _append_unique_findings(dst: list[Finding], extra: list[Finding]) -> None:
+    if not extra:
+        return
+    seen = set(dst)
+    for item in extra:
+        if item not in seen:
+            dst.append(item)
+            seen.add(item)
+
+
 def _analyze_block(
     stmts: list[ast.stmt],
     bindings: _ImportBindings,
     unregistered: set[str],
     rel_posix: str,
     findings: list[Finding],
-) -> set[str]:
+) -> _FlowResult:
     """Flow-sensitively analyze statements for unseeded random and importlib sys.modules order."""
     current_unreg = set(unregistered)
+    may_throw_unreg = set(unregistered)
+    break_unreg: set[str] = set()
+    continue_unreg: set[str] = set()
+    can_fallthrough = True
+    has_break = False
 
-    for stmt in stmts:
+    for idx, stmt in enumerate(stmts):
+        if not can_fallthrough:
+            _analyze_block(stmts[idx:], bindings.copy(), set(), rel_posix, findings)
+            break
+
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             _apply_import_stmt(stmt, bindings, rel_posix, findings)
             continue
@@ -940,6 +1112,8 @@ def _analyze_block(
             child_unreg = {u for u in current_unreg if u not in param_canons}
             _analyze_block(stmt.body, child_bindings, child_unreg, rel_posix, findings)
             bindings.discard_name(stmt.name)
+            current_unreg.discard(_canonical_ast(ast.Name(id=stmt.name, ctx=ast.Load())))
+            may_throw_unreg |= current_unreg
             continue
 
         if isinstance(stmt, ast.ClassDef):
@@ -948,6 +1122,29 @@ def _analyze_block(
                 _check_exec_module_in_expr(node, bindings, current_unreg, rel_posix, findings)
             _analyze_block(stmt.body, bindings.copy(), set(current_unreg), rel_posix, findings)
             bindings.discard_name(stmt.name)
+            current_unreg.discard(_canonical_ast(ast.Name(id=stmt.name, ctx=ast.Load())))
+            may_throw_unreg |= current_unreg
+            continue
+
+        if isinstance(stmt, (ast.Return, ast.Raise)):
+            _check_random_in_expr(stmt, bindings, rel_posix, findings)
+            _check_exec_module_in_expr(stmt, bindings, current_unreg, rel_posix, findings)
+            may_throw_unreg |= current_unreg
+            can_fallthrough = False
+            current_unreg = set()
+            continue
+
+        if isinstance(stmt, ast.Break):
+            break_unreg |= current_unreg
+            has_break = True
+            can_fallthrough = False
+            current_unreg = set()
+            continue
+
+        if isinstance(stmt, ast.Continue):
+            continue_unreg |= current_unreg
+            can_fallthrough = False
+            current_unreg = set()
             continue
 
         if isinstance(stmt, ast.If):
@@ -955,70 +1152,176 @@ def _analyze_block(
             _check_exec_module_in_expr(stmt.test, bindings, current_unreg, rel_posix, findings)
             then_bindings = bindings.copy()
             else_bindings = bindings.copy()
-            then_unreg = _analyze_block(stmt.body, then_bindings, current_unreg, rel_posix, findings)
-            else_unreg = _analyze_block(stmt.orelse, else_bindings, current_unreg, rel_posix, findings)
+            then_res = _analyze_block(stmt.body, then_bindings, current_unreg, rel_posix, findings)
+            else_res = _analyze_block(stmt.orelse, else_bindings, current_unreg, rel_posix, findings)
             bindings.merge_from(then_bindings)
             bindings.merge_from(else_bindings)
-            then_exits = _always_exits(stmt.body)
-            else_exits = bool(stmt.orelse) and _always_exits(stmt.orelse)
-            if then_exits and not else_exits:
-                current_unreg = else_unreg
-            elif else_exits and not then_exits:
-                current_unreg = then_unreg
-            else:
-                current_unreg = then_unreg | else_unreg
+            may_throw_unreg |= then_res.may_throw_unreg | else_res.may_throw_unreg
+            break_unreg |= then_res.break_unreg | else_res.break_unreg
+            has_break = has_break or then_res.has_break or else_res.has_break
+            continue_unreg |= then_res.continue_unreg | else_res.continue_unreg
+            next_unreg: set[str] = set()
+            if then_res.can_fallthrough:
+                next_unreg |= then_res.fallthrough_unreg
+            if else_res.can_fallthrough:
+                next_unreg |= else_res.fallthrough_unreg
+            can_fallthrough = then_res.can_fallthrough or else_res.can_fallthrough
+            current_unreg = next_unreg
             continue
 
-        if isinstance(stmt, (ast.For, ast.AsyncFor)):
-            _check_random_in_expr(stmt.iter, bindings, rel_posix, findings)
-            _check_exec_module_in_expr(stmt.iter, bindings, current_unreg, rel_posix, findings)
+        if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            loop_header = stmt.test if isinstance(stmt, ast.While) else stmt.iter
+            _check_random_in_expr(loop_header, bindings, rel_posix, findings)
+            _check_exec_module_in_expr(loop_header, bindings, current_unreg, rel_posix, findings)
+            loop_target_name = (
+                stmt.target.id
+                if isinstance(stmt, (ast.For, ast.AsyncFor)) and isinstance(stmt.target, ast.Name)
+                else None
+            )
+            loop_in = set(current_unreg)
             body_bindings = bindings.copy()
-            else_bindings = bindings.copy()
-            body_unreg = _analyze_block(stmt.body, body_bindings, current_unreg, rel_posix, findings)
-            else_unreg = _analyze_block(stmt.orelse, else_bindings, current_unreg, rel_posix, findings)
+            if loop_target_name is not None:
+                body_bindings.discard_name(loop_target_name)
+                loop_in.discard(_canonical_ast(ast.Name(id=loop_target_name, ctx=ast.Load())))
+            body_res = _analyze_block(stmt.body, body_bindings, loop_in, rel_posix, findings)
+            iter_next = set(current_unreg)
+            if body_res.can_fallthrough:
+                iter_next |= body_res.fallthrough_unreg
+            iter_next |= body_res.continue_unreg
+            pass2_in = set(iter_next)
+            if loop_target_name is not None:
+                pass2_in.discard(_canonical_ast(ast.Name(id=loop_target_name, ctx=ast.Load())))
+            if pass2_in - loop_in:
+                pass2_bindings = body_bindings.copy()
+                if loop_target_name is not None:
+                    pass2_bindings.discard_name(loop_target_name)
+                pass2_findings: list[Finding] = []
+                if isinstance(stmt, ast.While):
+                    _check_exec_module_in_expr(stmt.test, pass2_bindings, pass2_in, rel_posix, pass2_findings)
+                pass2_res = _analyze_block(stmt.body, pass2_bindings, pass2_in, rel_posix, pass2_findings)
+                _append_unique_findings(findings, pass2_findings)
+                body_bindings.merge_from(pass2_bindings)
+                body_res = _FlowResult(
+                    fallthrough_unreg=body_res.fallthrough_unreg | pass2_res.fallthrough_unreg,
+                    may_throw_unreg=body_res.may_throw_unreg | pass2_res.may_throw_unreg,
+                    break_unreg=body_res.break_unreg | pass2_res.break_unreg,
+                    continue_unreg=body_res.continue_unreg | pass2_res.continue_unreg,
+                    can_fallthrough=body_res.can_fallthrough or pass2_res.can_fallthrough,
+                    has_break=body_res.has_break or pass2_res.has_break,
+                )
+                if body_res.can_fallthrough:
+                    iter_next |= body_res.fallthrough_unreg
+                iter_next |= body_res.continue_unreg
             bindings.merge_from(body_bindings)
-            bindings.merge_from(else_bindings)
-            current_unreg = current_unreg | body_unreg | else_unreg
-            continue
-
-        if isinstance(stmt, ast.While):
-            _check_random_in_expr(stmt.test, bindings, rel_posix, findings)
-            _check_exec_module_in_expr(stmt.test, bindings, current_unreg, rel_posix, findings)
-            body_bindings = bindings.copy()
             else_bindings = bindings.copy()
-            body_unreg = _analyze_block(stmt.body, body_bindings, current_unreg, rel_posix, findings)
-            else_unreg = _analyze_block(stmt.orelse, else_bindings, current_unreg, rel_posix, findings)
-            bindings.merge_from(body_bindings)
+            else_res = _analyze_block(stmt.orelse, else_bindings, iter_next, rel_posix, findings)
             bindings.merge_from(else_bindings)
-            current_unreg = current_unreg | body_unreg | else_unreg
+            may_throw_unreg |= body_res.may_throw_unreg | else_res.may_throw_unreg
+            break_unreg |= else_res.break_unreg
+            has_break = has_break or else_res.has_break
+            continue_unreg |= else_res.continue_unreg
+            can_fallthrough = else_res.can_fallthrough or body_res.has_break
+            current_unreg = (
+                else_res.fallthrough_unreg if else_res.can_fallthrough else set()
+            ) | body_res.break_unreg
             continue
 
         if isinstance(stmt, (ast.With, ast.AsyncWith)):
             for item in stmt.items:
                 _check_random_in_expr(item.context_expr, bindings, rel_posix, findings)
                 _check_exec_module_in_expr(item.context_expr, bindings, current_unreg, rel_posix, findings)
-            current_unreg = _analyze_block(stmt.body, bindings, current_unreg, rel_posix, findings)
+                if isinstance(item.optional_vars, ast.Name):
+                    bindings.discard_name(item.optional_vars.id)
+                    current_unreg.discard(_canonical_ast(item.optional_vars))
+            with_res = _analyze_block(stmt.body, bindings, current_unreg, rel_posix, findings)
+            may_throw_unreg |= with_res.may_throw_unreg
+            break_unreg |= with_res.break_unreg
+            has_break = has_break or with_res.has_break
+            continue_unreg |= with_res.continue_unreg
+            can_fallthrough = with_res.can_fallthrough
+            current_unreg = with_res.fallthrough_unreg if can_fallthrough else set()
             continue
 
         if isinstance(stmt, TRY_NODE_TYPES):
             body_bindings = bindings.copy()
-            body_unreg = _analyze_block(stmt.body, body_bindings, current_unreg, rel_posix, findings)
+            body_res = _analyze_block(stmt.body, body_bindings, current_unreg, rel_posix, findings)
             bindings.merge_from(body_bindings)
             else_bindings = bindings.copy()
-            else_unreg = _analyze_block(stmt.orelse, else_bindings, body_unreg, rel_posix, findings)
-            bindings.merge_from(else_bindings)
-            merged_unreg = set(else_unreg) if stmt.orelse else set(body_unreg)
+            else_in = body_res.fallthrough_unreg if body_res.can_fallthrough else set()
+            else_res = _analyze_block(stmt.orelse, else_bindings, else_in, rel_posix, findings)
+            if body_res.can_fallthrough:
+                bindings.merge_from(else_bindings)
+            if stmt.orelse:
+                merged_can_fall = body_res.can_fallthrough and else_res.can_fallthrough
+                merged_unreg = set(else_res.fallthrough_unreg) if merged_can_fall else set()
+            else:
+                merged_can_fall = body_res.can_fallthrough
+                merged_unreg = set(body_res.fallthrough_unreg) if merged_can_fall else set()
+
+            try_may_throw = set(body_res.may_throw_unreg)
+            try_break_unreg = set(body_res.break_unreg)
+            try_has_break = body_res.has_break
+            try_continue_unreg = set(body_res.continue_unreg)
+            if body_res.can_fallthrough:
+                try_may_throw |= else_res.may_throw_unreg
+                try_break_unreg |= else_res.break_unreg
+                try_has_break = try_has_break or else_res.has_break
+                try_continue_unreg |= else_res.continue_unreg
+
             for handler in stmt.handlers:
                 handler_bindings = bindings.copy()
-                handler_unreg = _analyze_block(
-                    handler.body, handler_bindings, current_unreg | body_unreg, rel_posix, findings
-                )
+                handler_in = set(body_res.may_throw_unreg)
+                if handler.name:
+                    handler_bindings.discard_name(handler.name)
+                    handler_in.discard(_canonical_ast(ast.Name(id=handler.name, ctx=ast.Load())))
+                handler_res = _analyze_block(handler.body, handler_bindings, handler_in, rel_posix, findings)
                 bindings.merge_from(handler_bindings)
-                if not _always_exits(handler.body):
-                    merged_unreg |= handler_unreg
-            final_bindings = bindings.copy()
-            current_unreg = _analyze_block(stmt.finalbody, final_bindings, merged_unreg, rel_posix, findings)
-            bindings.merge_from(final_bindings)
+                try_may_throw |= handler_res.may_throw_unreg
+                try_break_unreg |= handler_res.break_unreg
+                try_has_break = try_has_break or handler_res.has_break
+                try_continue_unreg |= handler_res.continue_unreg
+                if handler_res.can_fallthrough:
+                    merged_can_fall = True
+                    merged_unreg |= handler_res.fallthrough_unreg
+
+            if not stmt.finalbody:
+                may_throw_unreg |= try_may_throw
+                break_unreg |= try_break_unreg
+                has_break = has_break or try_has_break
+                continue_unreg |= try_continue_unreg
+                can_fallthrough = merged_can_fall
+                current_unreg = merged_unreg if merged_can_fall else set()
+            else:
+                pre_final_bindings = bindings.copy()
+                final_bindings = bindings.copy()
+                final_res = _analyze_block(stmt.finalbody, final_bindings, merged_unreg, rel_posix, findings)
+                bindings.merge_from(final_bindings)
+                non_normal_in = (try_may_throw | try_break_unreg | try_continue_unreg) - merged_unreg
+                if non_normal_in:
+                    extra_findings: list[Finding] = []
+                    final_exc_res = _analyze_block(
+                        stmt.finalbody,
+                        pre_final_bindings,
+                        merged_unreg | non_normal_in,
+                        rel_posix,
+                        extra_findings,
+                    )
+                    _append_unique_findings(findings, extra_findings)
+                    may_throw_unreg |= final_exc_res.may_throw_unreg
+                    break_unreg |= final_exc_res.break_unreg
+                    has_break = has_break or final_exc_res.has_break
+                    continue_unreg |= final_exc_res.continue_unreg
+                may_throw_unreg |= final_res.may_throw_unreg
+                if final_res.can_fallthrough:
+                    may_throw_unreg |= try_may_throw
+                    break_unreg |= try_break_unreg
+                    has_break = has_break or try_has_break
+                    continue_unreg |= try_continue_unreg
+                break_unreg |= final_res.break_unreg
+                has_break = has_break or final_res.has_break
+                continue_unreg |= final_res.continue_unreg
+                can_fallthrough = merged_can_fall and final_res.can_fallthrough
+                current_unreg = final_res.fallthrough_unreg if can_fallthrough else set()
             continue
 
         if hasattr(ast, "Match") and isinstance(stmt, ast.Match):
@@ -1030,10 +1333,14 @@ def _analyze_block(
                     _check_random_in_expr(case.guard, bindings, rel_posix, findings)
                     _check_exec_module_in_expr(case.guard, bindings, current_unreg, rel_posix, findings)
                 case_bindings = bindings.copy()
-                case_unreg = _analyze_block(case.body, case_bindings, current_unreg, rel_posix, findings)
+                case_res = _analyze_block(case.body, case_bindings, current_unreg, rel_posix, findings)
                 bindings.merge_from(case_bindings)
-                if not _always_exits(case.body):
-                    merged_cases |= case_unreg
+                may_throw_unreg |= case_res.may_throw_unreg
+                break_unreg |= case_res.break_unreg
+                has_break = has_break or case_res.has_break
+                continue_unreg |= case_res.continue_unreg
+                if case_res.can_fallthrough:
+                    merged_cases |= case_res.fallthrough_unreg
             current_unreg = merged_cases
             continue
 
@@ -1041,42 +1348,24 @@ def _analyze_block(
         _check_random_in_expr(stmt, bindings, rel_posix, findings)
         _check_exec_module_in_expr(stmt, bindings, current_unreg, rel_posix, findings)
 
-        if isinstance(stmt, ast.Assign):
-            if _is_module_from_spec_call(stmt.value, bindings):
-                for target in stmt.targets:
-                    if isinstance(target, ast.Subscript) and _is_sys_modules_expr(target.value, bindings):
-                        continue
-                    if _is_pure_expr(target):
-                        current_unreg.add(_canonical_ast(target))
-            else:
-                for target in stmt.targets:
-                    if isinstance(target, ast.Name):
-                        bindings.discard_name(target.id)
-                        if isinstance(stmt.value, ast.Name) and stmt.value.id in bindings.random_modules:
-                            bindings.random_modules.add(target.id)
-                        elif (
-                            isinstance(stmt.value, ast.Attribute)
-                            and isinstance(stmt.value.value, ast.Name)
-                            and stmt.value.value.id in bindings.random_modules
-                        ):
-                            bindings.random_funcs[target.id] = stmt.value.attr
-                    if _is_pure_expr(target):
-                        current_unreg.discard(_canonical_ast(target))
-        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-            if _is_module_from_spec_call(stmt.value, bindings):
-                if _is_pure_expr(stmt.target):
-                    current_unreg.add(_canonical_ast(stmt.target))
-            else:
-                if isinstance(stmt.target, ast.Name):
-                    bindings.discard_name(stmt.target.id)
-                if _is_pure_expr(stmt.target):
-                    current_unreg.discard(_canonical_ast(stmt.target))
-
         registered_now = _registered_sys_module_targets(stmt, bindings)
+        if isinstance(stmt, ast.Assign):
+            _apply_assignment(stmt.targets, stmt.value, bindings, current_unreg)
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            _apply_assignment([stmt.target], stmt.value, bindings, current_unreg)
+
         if registered_now:
             current_unreg.difference_update(registered_now)
+        may_throw_unreg |= current_unreg
 
-    return current_unreg
+    return _FlowResult(
+        fallthrough_unreg=current_unreg if can_fallthrough else set(),
+        may_throw_unreg=may_throw_unreg,
+        break_unreg=break_unreg,
+        continue_unreg=continue_unreg,
+        can_fallthrough=can_fallthrough,
+        has_break=has_break,
+    )
 
 
 def check_script_bytes(rel_posix: str, raw_bytes: bytes, tmp_dir: Path) -> list[Finding]:

@@ -9,9 +9,11 @@ import shutil
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -100,7 +102,10 @@ def _load_yaml_checked(wf_path: Path) -> Any:
         import yaml  # type: ignore[import-not-found]
     except ImportError:
         return stdlib_doc
-    pyyaml_doc = _normalize_pyyaml_doc(yaml.safe_load(raw))
+    try:
+        pyyaml_doc = _normalize_pyyaml_doc(yaml.safe_load(raw))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"PyYAML failed to parse {wf_path.name}: {exc}") from exc
     if not _strict_equal(stdlib_doc, pyyaml_doc):
         raise ValueError(f"YAML stdlib/PyYAML mismatch for {wf_path.name}")
     return pyyaml_doc
@@ -162,33 +167,81 @@ def _validate_permissions_mapping(
             )
 
 
+def _has_control_or_nul(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _parse_canonical_local_workflow_name(uses: str) -> str | None:
+    if (
+        not uses.startswith("./.github/workflows/")
+        or "\\" in uses
+        or uses.endswith("/")
+        or uses != uses.strip()
+        or _has_control_or_nul(uses)
+    ):
+        return None
+    remainder = uses.removeprefix("./.github/workflows/")
+    if not remainder or "/" in remainder or remainder in (".", ".."):
+        return None
+    if Path(remainder).suffix.lower() not in (".yml", ".yaml"):
+        return None
+    return remainder
+
+
 def _validate_uses_ref(
     uses: Any,
     location: str,
     workflows_dir: Path,
     violations: list[str],
+    *,
+    is_job_level: bool = False,
 ) -> str | None:
     if not isinstance(uses, str) or not uses.strip():
         violations.append(f"unpinned-action {location}: uses must be a non-empty string")
         return None
+    if uses != uses.strip() or _has_control_or_nul(uses):
+        code = "invalid-local-uses" if uses.strip().startswith("./") else "unpinned-action"
+        violations.append(f"{code} {location}: uses contains invalid whitespace or control characters: {uses!r}")
+        return None
     if uses.startswith("./"):
-        normalized = uses.replace("\\", "/")
-        segments = normalized.split("/")
+        if "\\" in uses or uses.endswith("/"):
+            violations.append(f"invalid-local-uses {location}: non-canonical local uses {uses!r}")
+            return None
+        rel = uses[2:]
+        segments = rel.split("/")
         if (
-            not normalized.startswith("./.github/")
-            or ".." in segments
-            or "//" in normalized
+            not rel
+            or any(seg in ("", ".", "..") for seg in segments)
+            or segments[0] != ".github"
+            or len(segments) < 2
         ):
             violations.append(f"invalid-local-uses {location}: non-canonical local uses {uses!r}")
             return None
-        repo_base = workflows_dir.parent.parent
-        target = repo_base / normalized[2:]
-        if target.is_symlink() or not target.exists():
-            violations.append(f"invalid-local-uses {location}: local uses target missing or symlink: {uses!r}")
+        if is_job_level and _parse_canonical_local_workflow_name(uses) is None:
+            violations.append(
+                f"invalid-local-uses {location}: job-level local uses must target a canonical .yml/.yaml file under ./.github/workflows/: {uses!r}"
+            )
             return None
-        return normalized
+        repo_base = workflows_dir.parent.parent
+        current = repo_base
+        for seg in segments:
+            current = current / seg
+            if current.is_symlink():
+                violations.append(
+                    f"invalid-local-uses {location}: symlink path component is not permitted in local uses: {uses!r}"
+                )
+                return None
+        if not current.exists():
+            violations.append(f"invalid-local-uses {location}: local uses target missing: {uses!r}")
+            return None
+        if is_job_level and not current.is_file():
+            violations.append(
+                f"invalid-local-uses {location}: job-level local uses must target a regular file: {uses!r}"
+            )
+            return None
+        return uses
     segments = uses.split("@", 1)[0].split("/")
-    if ".." in segments or not PINNED_ACTION_RE.fullmatch(uses):
+    if any(seg in ("", ".", "..") for seg in segments) or not PINNED_ACTION_RE.fullmatch(uses):
         violations.append(f"unpinned-action {location}: action must be pinned to a full 40-hex SHA: {uses!r}")
         return None
     return uses
@@ -254,7 +307,7 @@ def validate_workflow_doc(
             )
 
         if "uses" in job:
-            _validate_uses_ref(job["uses"], f"{job_loc}.uses", workflows_dir, violations)
+            _validate_uses_ref(job["uses"], f"{job_loc}.uses", workflows_dir, violations, is_job_level=True)
             continue
 
         timeout = job.get("timeout-minutes")
@@ -276,7 +329,7 @@ def validate_workflow_doc(
 
             uses_raw = step.get("uses")
             if uses_raw is not None:
-                _validate_uses_ref(uses_raw, f"{step_loc}.uses", workflows_dir, violations)
+                _validate_uses_ref(uses_raw, f"{step_loc}.uses", workflows_dir, violations, is_job_level=False)
                 if isinstance(uses_raw, str):
                     lowered_uses = uses_raw.lower()
                     if lowered_uses.startswith("actions/checkout@"):
@@ -305,11 +358,39 @@ def validate_workflow_doc(
     return violations
 
 
+def _collect_concurrency_groups(
+    doc: dict[str, Any],
+    *,
+    job_id: str | None = None,
+    all_jobs: bool = False,
+) -> list[tuple[str, str]]:
+    groups: list[tuple[str, str]] = []
+    top_conc = doc.get("concurrency")
+    if isinstance(top_conc, dict) and isinstance(top_conc.get("group"), str):
+        groups.append(("workflow", top_conc["group"]))
+    jobs = doc.get("jobs")
+    if isinstance(jobs, dict):
+        if job_id is not None:
+            job = jobs.get(job_id)
+            if isinstance(job, dict):
+                job_conc = job.get("concurrency")
+                if isinstance(job_conc, dict) and isinstance(job_conc.get("group"), str):
+                    groups.append((f"jobs.{job_id}", job_conc["group"]))
+        elif all_jobs:
+            for cid, cjob in sorted(jobs.items()):
+                if not isinstance(cjob, dict):
+                    continue
+                job_conc = cjob.get("concurrency")
+                if isinstance(job_conc, dict) and isinstance(job_conc.get("group"), str):
+                    groups.append((f"jobs.{cid}", job_conc["group"]))
+    return groups
+
+
 def _check_reusable_workflow_concurrency_deadlocks(
     docs_by_name: dict[str, dict[str, Any]],
     violations: list[str],
 ) -> None:
-    """Verify caller workflows never evaluate to the same case-insensitive group as a local reusable callee."""
+    """Verify caller workflows and jobs never evaluate to the same case-insensitive group as a local reusable callee."""
     probe_envs: tuple[tuple[str, dict[str, Any]], ...] = (
         (
             "push tag",
@@ -323,12 +404,35 @@ def _check_reusable_workflow_concurrency_deadlocks(
             },
         ),
         (
+            "push branch",
+            {
+                "github": {
+                    "event_name": "push",
+                    "ref": "refs/heads/main",
+                    "run_id": "1002",
+                },
+                "inputs": {},
+            },
+        ),
+        (
+            "pull_request",
+            {
+                "github": {
+                    "event_name": "pull_request",
+                    "ref": "refs/pull/42/merge",
+                    "run_id": "1003",
+                    "event": {"pull_request": {"number": 42}},
+                },
+                "inputs": {},
+            },
+        ),
+        (
             "workflow_dispatch with tag",
             {
                 "github": {
                     "event_name": "workflow_dispatch",
                     "ref": "refs/heads/main",
-                    "run_id": "1002",
+                    "run_id": "1004",
                 },
                 "inputs": {"tag": "v2.0.1"},
             },
@@ -339,7 +443,7 @@ def _check_reusable_workflow_concurrency_deadlocks(
                 "github": {
                     "event_name": "workflow_dispatch",
                     "ref": "refs/heads/main",
-                    "run_id": "1003",
+                    "run_id": "1005",
                 },
                 "inputs": {"tag": ""},
             },
@@ -347,9 +451,6 @@ def _check_reusable_workflow_concurrency_deadlocks(
     )
 
     for caller_name, caller_doc in sorted(docs_by_name.items()):
-        caller_conc = caller_doc.get("concurrency")
-        if not isinstance(caller_conc, dict) or not isinstance(caller_conc.get("group"), str):
-            continue
         caller_wf_name = caller_doc.get("name")
         if not isinstance(caller_wf_name, str):
             continue
@@ -360,38 +461,47 @@ def _check_reusable_workflow_concurrency_deadlocks(
             if not isinstance(job, dict):
                 continue
             uses = job.get("uses")
-            if not isinstance(uses, str) or not uses.startswith("./.github/workflows/"):
+            if not isinstance(uses, str):
                 continue
-            callee_name = uses.removeprefix("./.github/workflows/")
+            callee_name = _parse_canonical_local_workflow_name(uses)
+            if callee_name is None:
+                continue
             callee_doc = docs_by_name.get(callee_name)
             if callee_doc is None:
                 continue
-            callee_conc = callee_doc.get("concurrency")
-            if not isinstance(callee_conc, dict) or not isinstance(callee_conc.get("group"), str):
+
+            caller_groups = _collect_concurrency_groups(caller_doc, job_id=job_id)
+            callee_groups = _collect_concurrency_groups(callee_doc, all_jobs=True)
+            if not caller_groups or not callee_groups:
                 continue
 
-            for case_label, base_env in probe_envs:
-                env = {
-                    "github": {**base_env["github"], "workflow": caller_wf_name},
-                    "inputs": dict(base_env["inputs"]),
-                }
-                try:
-                    caller_group = _eval_gha_template(caller_conc["group"], env)
-                    callee_group = _eval_gha_template(callee_conc["group"], env)
-                except ValueError as exc:
-                    violations.append(
-                        f"concurrency-deadlock {caller_name}.jobs.{job_id} ({case_label}): unable to evaluate concurrency group ({exc})"
-                    )
-                    continue
-                if caller_group.lower() == callee_group.lower():
-                    violations.append(
-                        f"concurrency-deadlock {caller_name}.jobs.{job_id} -> {callee_name} ({case_label}): "
-                        f"case-insensitive group collision {caller_group!r} == {callee_group!r}"
-                    )
+            for caller_scope, caller_group_tpl in caller_groups:
+                for callee_scope, callee_group_tpl in callee_groups:
+                    for case_label, base_env in probe_envs:
+                        env = {
+                            "github": {**base_env["github"], "workflow": caller_wf_name},
+                            "inputs": dict(base_env["inputs"]),
+                        }
+                        try:
+                            caller_group = _eval_gha_template(caller_group_tpl, env)
+                            callee_group = _eval_gha_template(callee_group_tpl, env)
+                        except ValueError as exc:
+                            violations.append(
+                                f"concurrency-deadlock {caller_name}.jobs.{job_id} "
+                                f"({caller_scope} vs {callee_scope}, {case_label}): "
+                                f"unable to evaluate concurrency group ({exc})"
+                            )
+                            continue
+                        if caller_group.lower() == callee_group.lower():
+                            violations.append(
+                                f"concurrency-deadlock {caller_name}.jobs.{job_id} -> {callee_name} "
+                                f"({caller_scope} vs {callee_scope}, {case_label}): "
+                                f"case-insensitive group collision {caller_group!r} == {callee_group!r}"
+                            )
 
 
 def validate_workflows_directory(workflows_dir: Path) -> list[str]:
-    if workflows_dir.is_symlink() or not workflows_dir.is_dir():
+    if workflows_dir.parent.is_symlink() or workflows_dir.is_symlink() or not workflows_dir.is_dir():
         return [f"workflow-file-boundary {workflows_dir}: workflows directory is missing or symlink"]
 
     workflow_files = sorted(
@@ -838,6 +948,331 @@ class CrossWorkflowSecurityAndConcurrencyTests(unittest.TestCase):
             self.assertTrue(
                 any(expected_code in v for v in violations),
                 f"Expected violation {expected_code!r} in {violations}",
+            )
+
+    def test_noncanonical_local_and_remote_uses_rejected(self) -> None:
+        bad_job_uses = (
+            ("backslash local workflow", r"./.github\workflows\ci.yml"),
+            ("internal dot segment local workflow", "./.github/./workflows/ci.yml"),
+            ("trailing slash directory", "./.github/workflows/"),
+            ("directory without trailing slash", "./.github/workflows"),
+        )
+        for label, bad_ref in bad_job_uses:
+            with self.subTest(case=label):
+                wf_dir = self._copy_workflows_to_temp()
+                rel_path = wf_dir / "release.yml"
+                rel_path.write_text(
+                    rel_path.read_text(encoding="utf-8").replace(
+                        "uses: ./.github/workflows/ci.yml",
+                        f"uses: '{bad_ref}'",
+                    ),
+                    encoding="utf-8",
+                )
+                violations = validate_workflows_directory(wf_dir)
+                self.assertTrue(
+                    any("invalid-local-uses release.yml.jobs.ci.uses" in v for v in violations),
+                    violations,
+                )
+
+        # Directory named *.yml cannot be used as a job-level reusable workflow.
+        wf_dir = self._copy_workflows_to_temp()
+        (wf_dir / "dir_wf.yml").mkdir()
+        rel_path = wf_dir / "release.yml"
+        rel_path.write_text(
+            rel_path.read_text(encoding="utf-8").replace(
+                "uses: ./.github/workflows/ci.yml",
+                "uses: ./.github/workflows/dir_wf.yml",
+            ),
+            encoding="utf-8",
+        )
+        violations = validate_workflows_directory(wf_dir)
+        self.assertTrue(
+            any("invalid-local-uses release.yml.jobs.ci.uses" in v for v in violations),
+            violations,
+        )
+
+        # Non-workflow local directory is rejected for job-level uses, accepted for step-level uses.
+        wf_dir = self._copy_workflows_to_temp()
+        local_action = wf_dir.parent / "actions" / "local-act"
+        local_action.mkdir(parents=True)
+        rel_path = wf_dir / "release.yml"
+        rel_path.write_text(
+            rel_path.read_text(encoding="utf-8").replace(
+                "uses: ./.github/workflows/ci.yml",
+                "uses: ./.github/actions/local-act",
+            ),
+            encoding="utf-8",
+        )
+        violations = validate_workflows_directory(wf_dir)
+        self.assertTrue(
+            any("invalid-local-uses release.yml.jobs.ci.uses" in v for v in violations),
+            violations,
+        )
+
+        # Positive: canonical step-level local action directory passes cleanly; intermediate symlink dir fails.
+        wf_dir = self._copy_workflows_to_temp()
+        real_action_root = wf_dir.parent / "actions" / "real-dir"
+        (real_action_root / "sub").mkdir(parents=True)
+        link_dir = wf_dir.parent / "actions" / "link-dir"
+        link_dir.symlink_to(real_action_root)
+        (wf_dir / "local-step.yml").write_text(
+            textwrap.dedent(
+                """\
+                name: Local Step
+                on:
+                  push:
+                    branches: [ main ]
+                concurrency:
+                  group: local-step-${{ github.ref }}
+                  cancel-in-progress: false
+                permissions: {}
+                jobs:
+                  ok:
+                    runs-on: ubuntu-24.04
+                    timeout-minutes: 5
+                    steps:
+                      - uses: ./.github/actions/real-dir/sub
+                """
+            ),
+            encoding="utf-8",
+        )
+        self.assertEqual(validate_workflows_directory(wf_dir), [])
+
+        (wf_dir / "local-step.yml").write_text(
+            (wf_dir / "local-step.yml")
+            .read_text(encoding="utf-8")
+            .replace("./.github/actions/real-dir/sub", "./.github/actions/link-dir/sub"),
+            encoding="utf-8",
+        )
+        violations = validate_workflows_directory(wf_dir)
+        self.assertTrue(
+            any("invalid-local-uses local-step.yml.jobs.ok.steps[0].uses" in v for v in violations),
+            violations,
+        )
+
+        # Remote action refs with '.' segments must be rejected.
+        for bad_remote in (
+            "owner/repo/.@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "owner/./repo@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        ):
+            with self.subTest(remote=bad_remote):
+                wf_dir = self._copy_workflows_to_temp()
+                ci_path = wf_dir / "ci.yml"
+                ci_path.write_text(
+                    ci_path.read_text(encoding="utf-8").replace(
+                        "actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73",
+                        bad_remote,
+                    ),
+                    encoding="utf-8",
+                )
+                violations = validate_workflows_directory(wf_dir)
+                self.assertTrue(
+                    any("unpinned-action ci.yml.jobs.build-and-test-pr" in v for v in violations),
+                    violations,
+                )
+
+    def test_job_level_concurrency_and_pr_branch_push_deadlocks_detected(self) -> None:
+        # 1. Caller with ONLY job-level concurrency on reusable call colliding with ci.yml.
+        wf_dir = self._copy_workflows_to_temp()
+        (wf_dir / "caller-job-conc.yml").write_text(
+            textwrap.dedent(
+                """\
+                name: CallerJob
+                on:
+                  push:
+                    branches: [ main ]
+                permissions:
+                  contents: read
+                jobs:
+                  invoke-ci:
+                    concurrency:
+                      group: callerjob-${{ github.ref }}
+                      cancel-in-progress: false
+                    uses: ./.github/workflows/ci.yml
+                """
+            ),
+            encoding="utf-8",
+        )
+        violations = validate_workflows_directory(wf_dir)
+        self.assertTrue(
+            any("concurrency-deadlock caller-job-conc.yml.jobs.invoke-ci -> ci.yml" in v for v in violations),
+            violations,
+        )
+
+        # 2. Local reusable callee with ONLY job-level concurrency colliding with caller workflow-level concurrency.
+        wf_dir = self._copy_workflows_to_temp()
+        (wf_dir / "callee-job-conc.yml").write_text(
+            textwrap.dedent(
+                """\
+                name: CalleeJob
+                on:
+                  workflow_call:
+                permissions: {}
+                jobs:
+                  worker:
+                    concurrency:
+                      group: shared-lock-${{ github.ref }}
+                      cancel-in-progress: false
+                    runs-on: ubuntu-24.04
+                    timeout-minutes: 5
+                    steps:
+                      - run: echo ok
+                """
+            ),
+            encoding="utf-8",
+        )
+        (wf_dir / "caller-wf-conc.yml").write_text(
+            textwrap.dedent(
+                """\
+                name: CallerWf
+                on:
+                  push:
+                    branches: [ main ]
+                concurrency:
+                  group: SHARED-LOCK-${{ github.ref }}
+                  cancel-in-progress: false
+                permissions: {}
+                jobs:
+                  run-callee:
+                    uses: ./.github/workflows/callee-job-conc.yml
+                """
+            ),
+            encoding="utf-8",
+        )
+        violations = validate_workflows_directory(wf_dir)
+        self.assertTrue(
+            any(
+                "concurrency-deadlock caller-wf-conc.yml.jobs.run-callee -> callee-job-conc.yml" in v
+                for v in violations
+            ),
+            violations,
+        )
+
+        # 3. Caller job-level concurrency colliding with callee job-level concurrency is detected.
+        (wf_dir / "caller-wf-conc.yml").write_text(
+            textwrap.dedent(
+                """\
+                name: CallerWf
+                on:
+                  push:
+                    branches: [ main ]
+                permissions: {}
+                jobs:
+                  run-callee:
+                    concurrency:
+                      group: shared-lock-${{ github.ref }}
+                      cancel-in-progress: false
+                    uses: ./.github/workflows/callee-job-conc.yml
+                """
+            ),
+            encoding="utf-8",
+        )
+        violations = validate_workflows_directory(wf_dir)
+        self.assertTrue(
+            any(
+                "concurrency-deadlock caller-wf-conc.yml.jobs.run-callee -> callee-job-conc.yml" in v
+                and "jobs.run-callee vs jobs.worker" in v
+                for v in violations
+            ),
+            violations,
+        )
+
+        # 4. Positive: disjoint job-level concurrency between caller job and callee job passes cleanly.
+        (wf_dir / "caller-wf-conc.yml").write_text(
+            textwrap.dedent(
+                """\
+                name: CallerWf
+                on:
+                  push:
+                    branches: [ main ]
+                permissions: {}
+                jobs:
+                  run-callee:
+                    concurrency:
+                      group: distinct-caller-${{ github.ref }}
+                      cancel-in-progress: false
+                    uses: ./.github/workflows/callee-job-conc.yml
+                """
+            ),
+            encoding="utf-8",
+        )
+        self.assertEqual(validate_workflows_directory(wf_dir), [])
+
+        # 5. Collisions occurring exclusively on pull_request or branch push triggers are detected.
+        trigger_cases = (
+            (
+                "pull_request",
+                "${{ (github.event_name == 'pull_request' && format('{0}-{1}', github.workflow, github.ref)) || format('safe-pr-{0}', github.run_id) }}",
+            ),
+            (
+                "push branch",
+                "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}-{1}', github.workflow, github.ref)) || format('safe-branch-{0}', github.run_id) }}",
+            ),
+        )
+        for expected_probe, group_expr in trigger_cases:
+            with self.subTest(probe=expected_probe):
+                wf_dir = self._copy_workflows_to_temp()
+                (wf_dir / "probe-caller.yml").write_text(
+                    textwrap.dedent(
+                        f"""\
+                        name: ProbeCaller
+                        on:
+                          pull_request:
+                            branches: [ main ]
+                          push:
+                            branches: [ main ]
+                        concurrency:
+                          group: "{group_expr}"
+                          cancel-in-progress: false
+                        permissions:
+                          contents: read
+                        jobs:
+                          call-ci:
+                            uses: ./.github/workflows/ci.yml
+                        """
+                    ),
+                    encoding="utf-8",
+                )
+                violations = validate_workflows_directory(wf_dir)
+                self.assertTrue(
+                    any(
+                        "concurrency-deadlock probe-caller.yml.jobs.call-ci -> ci.yml" in v
+                        and expected_probe in v
+                        for v in violations
+                    ),
+                    violations,
+                )
+
+    def test_pyyaml_yaml_error_reported_as_workflow_file_boundary(self) -> None:
+        wf_dir = self._copy_workflows_to_temp()
+
+        class FakeYAMLError(Exception):
+            pass
+
+        def fake_safe_load(_raw: str) -> Any:
+            raise FakeYAMLError("simulated YAML syntax error")
+
+        fake_yaml = types.SimpleNamespace(YAMLError=FakeYAMLError, safe_load=fake_safe_load)
+        with mock.patch.dict(sys.modules, {"yaml": fake_yaml}):
+            violations = validate_workflows_directory(wf_dir)
+        self.assertTrue(
+            any("workflow-file-boundary ci.yml: invalid YAML" in v for v in violations),
+            violations,
+        )
+
+        try:
+            import yaml  # type: ignore[import-not-found]
+        except ImportError:
+            yaml = None
+        if yaml is not None:
+            (wf_dir / "bad-alias.yml").write_text(
+                "name: *bad\non:\n  push:\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - run: echo ok\n",
+                encoding="utf-8",
+            )
+            violations = validate_workflows_directory(wf_dir)
+            self.assertTrue(
+                any("workflow-file-boundary bad-alias.yml: invalid YAML" in v for v in violations),
+                violations,
             )
 
 

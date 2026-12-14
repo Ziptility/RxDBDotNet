@@ -253,6 +253,7 @@ class CheckPythonHygieneTests(unittest.TestCase):
             ("two-element tuple", "def f(a, b):\n    assert (a, b)\n"),
             ("tuple with message", "def f(a, b):\n    assert (a == b, 'msg')\n"),
             ("single-element tuple", "def f(a):\n    assert (a,)\n"),
+            ("starred tuple with concrete element", "def f(items, x):\n    assert (*items, x)\n"),
         )
         for label, code in snippets:
             with self.subTest(case=label):
@@ -264,12 +265,60 @@ class CheckPythonHygieneTests(unittest.TestCase):
                 finally:
                     bad.unlink(missing_ok=True)
 
+    def test_starred_containers_and_starred_call_args_do_not_false_positive(self) -> None:
+        clean = self._write_script(
+            "scripts/clean_starred.py",
+            """\
+            import random
+            import importlib.util
+            import sys
+            import unittest
+
+
+            def check_starred_containers(items, other, a, b):
+                assert [*items]
+                assert {*items}
+                assert (*items,)
+                assert (*a, *b)
+                assert not [*items]
+
+
+            class StarredUnittestCases(unittest.TestCase):
+                def test_starred_args_and_containers(self, items, args, pair, x):
+                    self.assertTrue([*items])
+                    self.assertTrue({*items})
+                    self.assertTrue((*items,))
+                    self.assertFalse([*items])
+                    self.assertIn(x, [*x])
+                    self.assertNotIn(*args, [])
+                    self.assertEqual(*pair, x)
+                    self.assertTrue(*args)
+
+
+            def seeded_with_kw(args):
+                return random.Random(*args, x=42)
+
+
+            def setdefault_with_kw(spec, args):
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules.setdefault(*args, default=mod)
+                spec.loader.exec_module(mod)
+            """,
+        )
+        try:
+            res = self._run_checker()
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        finally:
+            clean.unlink(missing_ok=True)
+
     def test_vacuous_constant_and_self_comparing_asserts_rejected(self) -> None:
         snippets = (
             ("assert True", "assert True\n"),
             ("assert 1", "assert 1\n"),
             ("assert non-empty string", "assert 'ok'\n"),
             ("assert non-empty list", "def f(x):\n    assert [x]\n"),
+            ("assert list with starred and concrete element", "def f(x, items):\n    assert [x, *items]\n"),
+            ("assert set with starred and concrete element", "def f(x, items):\n    assert {x, *items}\n"),
             ("assert non-empty dict", "def f(x):\n    assert {'k': x}\n"),
             ("assert non-empty f-string", "def f(x):\n    assert f'val={x}'\n"),
             ("assert not False", "assert not False\n"),
@@ -300,6 +349,7 @@ class CheckPythonHygieneTests(unittest.TestCase):
             ("assertDictEqual(d, d)", "self.assertDictEqual(d, d)"),
             ("assertCountEqual(items, items)", "self.assertCountEqual(items, items)"),
             ("assertTrue(True)", "self.assertTrue(True)"),
+            ("assertTrue list with concrete and starred element", "self.assertTrue([x, *items])"),
             ("assertTrue non-empty string", "self.assertTrue('always')"),
             ("assertTrue(x == x)", "self.assertTrue(x == x)"),
             ("assertFalse(False)", "self.assertFalse(False)"),
@@ -309,8 +359,10 @@ class CheckPythonHygieneTests(unittest.TestCase):
             ("assertIsNone(None)", "self.assertIsNone(None)"),
             ("assertIsNotNone literal", "self.assertIsNotNone('literal')"),
             ("assertIn(x, [x])", "self.assertIn(x, [x])"),
+            ("assertIn(x, [x, *items])", "self.assertIn(x, [x, *items])"),
             ("assertIn(x, x)", "self.assertIn(x, x)"),
             ("assertNotIn(x, [])", "self.assertNotIn(x, [])"),
+            ("assertNotIn(*items, container=[])", "self.assertNotIn(*items, container=[])"),
         )
         for label, stmt in snippets:
             with self.subTest(case=label):
@@ -409,6 +461,103 @@ class CheckPythonHygieneTests(unittest.TestCase):
                         raise
                 """,
             ),
+            (
+                "conditional return inside if before trailing raise",
+                """\
+                def f(check, flag):
+                    try:
+                        check()
+                    except AssertionError:
+                        if flag:
+                            return False
+                        raise
+                """,
+            ),
+            (
+                "return inside loop before trailing raise",
+                """\
+                def f(check, items):
+                    try:
+                        check()
+                    except AssertionError:
+                        for item in items:
+                            if item:
+                                return False
+                        raise
+                """,
+            ),
+            (
+                "break inside with before trailing raise",
+                """\
+                def f(check, ctx):
+                    for _ in range(1):
+                        try:
+                            check()
+                        except AssertionError:
+                            with ctx():
+                                break
+                            raise
+                """,
+            ),
+            (
+                "continue inside match before trailing raise",
+                """\
+                def f(check, x):
+                    for _ in range(1):
+                        try:
+                            check()
+                        except AssertionError:
+                            match x:
+                                case 1:
+                                    continue
+                            raise
+                """,
+            ),
+            (
+                "return in finally suppresses raise",
+                """\
+                def f(check):
+                    try:
+                        check()
+                    except AssertionError:
+                        try:
+                            raise
+                        except ValueError:
+                            raise
+                        finally:
+                            return False
+                """,
+            ),
+            (
+                "break in finally suppresses raise",
+                """\
+                def f(check):
+                    for _ in range(1):
+                        try:
+                            check()
+                        except AssertionError:
+                            try:
+                                raise
+                            finally:
+                                break
+                """,
+            ),
+            (
+                "return in try skips else raise",
+                """\
+                def f(check, flag):
+                    try:
+                        check()
+                    except AssertionError:
+                        try:
+                            if flag:
+                                return False
+                        except ValueError:
+                            raise
+                        else:
+                            raise
+                """,
+            ),
         )
         for label, code in snippets:
             with self.subTest(case=label):
@@ -420,6 +569,61 @@ class CheckPythonHygieneTests(unittest.TestCase):
                 finally:
                     bad.unlink(missing_ok=True)
 
+    def test_valid_reraising_handlers_and_prior_broad_reraise_accepted(self) -> None:
+        clean = self._write_script(
+            "scripts/clean_handlers.py",
+            """\
+            def reraise_with_try_finally(check, cleanup):
+                try:
+                    check()
+                except AssertionError:
+                    try:
+                        raise
+                    finally:
+                        cleanup()
+
+
+            def reraise_with_try_else(check, cleanup):
+                try:
+                    check()
+                except AssertionError:
+                    try:
+                        cleanup()
+                    except ValueError:
+                        raise
+                    else:
+                        raise
+
+
+            def reraise_after_inner_loop_break_and_nested_def(check, items):
+                try:
+                    check()
+                except AssertionError:
+                    def helper():
+                        return False
+
+                    for item in items:
+                        if item:
+                            break
+                    helper()
+                    raise
+
+
+            def broad_exception_reraise_before_base_exception(x):
+                try:
+                    assert x == 1
+                except Exception:
+                    raise
+                except BaseException:
+                    pass
+            """,
+        )
+        try:
+            res = self._run_checker()
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        finally:
+            clean.unlink(missing_ok=True)
+
     def test_unseeded_random_calls_rejected(self) -> None:
         snippets = (
             ("global random.randint", "import random\nx = random.randint(1, 10)\n"),
@@ -428,13 +632,22 @@ class CheckPythonHygieneTests(unittest.TestCase):
             ("aliased from-import", "from random import randint as ri\nx = ri(1, 5)\n"),
             ("random.Random() no seed", "import random\nrng = random.Random()\n"),
             ("random.Random(None)", "import random\nrng = random.Random(None)\n"),
+            ("random.Random(*()) starred empty", "import random\nrng = random.Random(*())\n"),
+            ("random.Random(*args) starred varargs", "import random\ndef f(args):\n    return random.Random(*args)\n"),
+            ("random.Random(*args, x=None)", "import random\ndef f(args):\n    return random.Random(*args, x=None)\n"),
             ("from random import Random unseeded", "from random import Random\nrng = Random(x=None)\n"),
+            ("from random import Random starred", "from random import Random\ndef f(args):\n    return Random(*args)\n"),
             ("random.SystemRandom()", "import random\nrng = random.SystemRandom()\n"),
             ("random.seed() no arg", "import random\nrandom.seed()\n"),
             ("random.seed(None)", "import random\nrandom.seed(None)\n"),
+            ("random.seed(*()) starred empty", "import random\nrandom.seed(*())\n"),
+            ("random.seed(*args) starred varargs", "import random\ndef f(args):\n    random.seed(*args)\n"),
             ("wildcard import", "from random import *\n"),
             ("rebound module alias", "import random\nr = random\nx = r.random()\n"),
+            ("self-rebound module alias", "import random\nrandom = random\nx = random.randint(1, 5)\n"),
+            ("annotated module alias", "import random\nr: object = random\nx = r.random()\n"),
             ("rebound function alias", "import random\npick = random.choice\nx = pick([1, 2])\n"),
+            ("annotated from-import function alias", "from random import choice\npick: object = choice\nx = pick([1, 2])\n"),
         )
         for label, code in snippets:
             with self.subTest(case=label):
@@ -561,6 +774,169 @@ class CheckPythonHygieneTests(unittest.TestCase):
                     s2.loader.exec_module(mod)
                 """,
             ),
+            (
+                "sibling importlib submodule import does not clear importlib binding",
+                """\
+                import importlib.util
+                import importlib.machinery
+
+                def load(path):
+                    spec = importlib.util.spec_from_file_location("m", path)
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                """,
+            ),
+            (
+                "starred setdefault does not count as sys.modules registration",
+                """\
+                import importlib.util
+                import sys
+
+                def load(path, args):
+                    spec = importlib.util.spec_from_file_location("m", path)
+                    mod = importlib.util.module_from_spec(spec)
+                    sys.modules.setdefault(*args, mod)
+                    spec.loader.exec_module(mod)
+                """,
+            ),
+            (
+                "unregistered module propagated across direct alias",
+                """\
+                import importlib.util
+
+                def load(path):
+                    spec = importlib.util.spec_from_file_location("m", path)
+                    mod = importlib.util.module_from_spec(spec)
+                    alias = mod
+                    spec.loader.exec_module(alias)
+                """,
+            ),
+            (
+                "unregistered module propagated across annotated alias",
+                """\
+                import importlib.util
+
+                def load(path):
+                    spec = importlib.util.spec_from_file_location("m", path)
+                    mod = importlib.util.module_from_spec(spec)
+                    alias: object = mod
+                    spec.loader.exec_module(alias)
+                """,
+            ),
+            (
+                "self-reassignment preserves unregistered module status",
+                """\
+                import importlib.util
+
+                def load(path):
+                    spec = importlib.util.spec_from_file_location("m", path)
+                    mod = importlib.util.module_from_spec(spec)
+                    mod = mod
+                    spec.loader.exec_module(mod)
+                """,
+            ),
+            (
+                "module_from_spec function alias tracked across assignment",
+                """\
+                import importlib.util
+
+                def load(path):
+                    mfs = importlib.util.module_from_spec
+                    spec = importlib.util.spec_from_file_location("m", path)
+                    mod = mfs(spec)
+                    spec.loader.exec_module(mod)
+                """,
+            ),
+            (
+                "for loop conditional break before sys.modules registration",
+                """\
+                import importlib.util
+                import sys
+
+                def load(paths):
+                    spec = None
+                    mod = None
+                    for p in paths:
+                        spec = importlib.util.spec_from_file_location("m", p)
+                        mod = importlib.util.module_from_spec(spec)
+                        if p.endswith(".py"):
+                            break
+                        sys.modules["m"] = mod
+                    spec.loader.exec_module(mod)
+                """,
+            ),
+            (
+                "while loop conditional break before sys.modules registration",
+                """\
+                import importlib.util
+                import sys
+
+                def load(paths):
+                    spec = None
+                    mod = None
+                    while paths:
+                        p = paths.pop()
+                        spec = importlib.util.spec_from_file_location("m", p)
+                        mod = importlib.util.module_from_spec(spec)
+                        if p.endswith(".py"):
+                            break
+                        sys.modules["m"] = mod
+                    spec.loader.exec_module(mod)
+                """,
+            ),
+            (
+                "for loop conditional continue before sys.modules registration",
+                """\
+                import importlib.util
+                import sys
+
+                def load(paths):
+                    spec = None
+                    mod = None
+                    for p in paths:
+                        spec = importlib.util.spec_from_file_location("m", p)
+                        mod = importlib.util.module_from_spec(spec)
+                        if p.endswith(".tmp"):
+                            continue
+                        sys.modules["m"] = mod
+                    spec.loader.exec_module(mod)
+                """,
+            ),
+            (
+                "try body intermediate unregistered module before failing call",
+                """\
+                import importlib.util
+                import sys
+
+                def load(path, maybe_fail):
+                    spec = importlib.util.spec_from_file_location("m", path)
+                    mod = None
+                    try:
+                        mod = importlib.util.module_from_spec(spec)
+                        maybe_fail()
+                        sys.modules["m"] = mod
+                    except ValueError:
+                        pass
+                    spec.loader.exec_module(mod)
+                """,
+            ),
+            (
+                "try body intermediate unregistered module executed inside finally",
+                """\
+                import importlib.util
+                import sys
+
+                def load(path, maybe_fail):
+                    spec = importlib.util.spec_from_file_location("m", path)
+                    mod = None
+                    try:
+                        mod = importlib.util.module_from_spec(spec)
+                        maybe_fail()
+                        sys.modules["m"] = mod
+                    finally:
+                        spec.loader.exec_module(mod)
+                """,
+            ),
         )
         for label, code in snippets:
             with self.subTest(case=label):
@@ -571,6 +947,54 @@ class CheckPythonHygieneTests(unittest.TestCase):
                     self.assertIn("importlib-missing-sys-modules scripts/bad_importlib.py:", res.stderr)
                 finally:
                     bad.unlink(missing_ok=True)
+
+    def test_valid_importlib_loop_try_and_dotted_sys_patterns_accepted(self) -> None:
+        clean = self._write_script(
+            "scripts/clean_importlib_flow.py",
+            """\
+            import importlib.util
+            import importlib.machinery
+            import sys
+            import sys.submod
+
+
+            def load_after_dotted_sys_and_importlib(path):
+                spec = importlib.util.spec_from_file_location("m", path)
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules["m"] = mod
+                spec.loader.exec_module(mod)
+
+
+            def load_in_loop_registered_before_break(paths):
+                spec = None
+                mod = None
+                for p in paths:
+                    spec = importlib.util.spec_from_file_location("m", p)
+                    mod = importlib.util.module_from_spec(spec)
+                    sys.modules["m"] = mod
+                    if p.endswith(".py"):
+                        break
+                spec.loader.exec_module(mod)
+
+
+            def load_in_try_with_reraising_except_and_finally_cleanup(path, maybe_fail, cleanup):
+                spec = importlib.util.spec_from_file_location("m", path)
+                try:
+                    mod = importlib.util.module_from_spec(spec)
+                    maybe_fail()
+                    sys.modules["m"] = mod
+                except ValueError:
+                    raise
+                finally:
+                    cleanup()
+                spec.loader.exec_module(mod)
+            """,
+        )
+        try:
+            res = self._run_checker()
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+        finally:
+            clean.unlink(missing_ok=True)
 
     def test_scope_boundary_negative_probe_catches_nested_unused_helper(self) -> None:
         nested = self._write_script(

@@ -433,6 +433,7 @@ def _check_reusable_workflow_concurrency_deadlocks(
                     "event_name": "workflow_dispatch",
                     "ref": "refs/heads/main",
                     "run_id": "1004",
+                    "event": {"inputs": {"tag": "v2.0.1"}},
                 },
                 "inputs": {"tag": "v2.0.1"},
             },
@@ -444,6 +445,7 @@ def _check_reusable_workflow_concurrency_deadlocks(
                     "event_name": "workflow_dispatch",
                     "ref": "refs/heads/main",
                     "run_id": "1005",
+                    "event": {"inputs": {"tag": ""}},
                 },
                 "inputs": {"tag": ""},
             },
@@ -954,6 +956,7 @@ class CrossWorkflowSecurityAndConcurrencyTests(unittest.TestCase):
         bad_job_uses = (
             ("backslash local workflow", r"./.github\workflows\ci.yml"),
             ("internal dot segment local workflow", "./.github/./workflows/ci.yml"),
+            ("empty path segment local workflow", "./.github/workflows//ci.yml"),
             ("trailing slash directory", "./.github/workflows/"),
             ("directory without trailing slash", "./.github/workflows"),
         )
@@ -973,6 +976,23 @@ class CrossWorkflowSecurityAndConcurrencyTests(unittest.TestCase):
                     any("invalid-local-uses release.yml.jobs.ci.uses" in v for v in violations),
                     violations,
                 )
+
+        # Symlink workflow file cannot be used as a job-level reusable workflow.
+        wf_dir = self._copy_workflows_to_temp()
+        (wf_dir / "ci_link.yml").symlink_to(wf_dir / "ci.yml")
+        rel_path = wf_dir / "release.yml"
+        rel_path.write_text(
+            rel_path.read_text(encoding="utf-8").replace(
+                "uses: ./.github/workflows/ci.yml",
+                "uses: ./.github/workflows/ci_link.yml",
+            ),
+            encoding="utf-8",
+        )
+        violations = validate_workflows_directory(wf_dir)
+        self.assertTrue(
+            any("invalid-local-uses release.yml.jobs.ci.uses" in v for v in violations),
+            violations,
+        )
 
         # Directory named *.yml cannot be used as a job-level reusable workflow.
         wf_dir = self._copy_workflows_to_temp()

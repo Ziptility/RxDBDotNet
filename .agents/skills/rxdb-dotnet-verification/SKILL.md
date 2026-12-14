@@ -1,6 +1,6 @@
 ---
 name: rxdb-dotnet-verification
-description: End-to-end local verification runbook for Ziptility/RxDBDotNet covering lockfile, secret, 100% coverage, and workflow guards, Release build and NuGet pack, unit/CsCheck/Docker integration tests, TLA+/TLC model checking, and example client verification.
+description: End-to-end local verification runbook for Ziptility/RxDBDotNet covering lockfile, secret, 100% coverage, Python hygiene, and workflow guards, Release build and NuGet pack, unit/CsCheck/Docker integration tests, TLA+/TLC model checking, and example client verification.
 ---
 
 # RxDBDotNet Verification Runbook

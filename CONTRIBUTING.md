@@ -11,7 +11,7 @@ All participants are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md
 ## Prerequisites
 
 - **.NET 8.0 SDK** (`global.json` pins the minimum SDK version)
-- **Python 3** (for repository hygiene guard scripts)
+- **Python 3.10+** (for repository hygiene and workflow guard scripts)
 - **JDK 17+** (for TLA+/TLC formal verification via `./scripts/check_tla.sh`)
 - **Docker** (or a compatible container runtime, for SQL Server & Redis integration tests and the example app)
 - **Node.js 22+ & npm** (for workflow tests in `scripts/test_triage_workflow.py` and `example/livedocs-client`)

@@ -50,7 +50,7 @@ Pushing `vX.Y.Z` automatically triggers `.github/workflows/release.yml`, which:
 6. Authenticates via NuGet OIDC Trusted Publishing (`vars.NUGET_USER`) or `secrets.NUGET_API_KEY` and pushes both `RxDBDotNet` and `RxDBDotNet.SqlServer` (with symbols) to `https://api.nuget.org/v3/index.json` (`--skip-duplicate`).
 7. Creates or updates the GitHub Release with both packages' `.nupkg`, `.snupkg`, and `SHA256SUMS.txt`.
 
-If a transient failure interrupts publishing after the tag already exists, re-run via `workflow_dispatch` on `.github/workflows/release.yml` with `tag: vX.Y.Z` rather than force-pushing or re-tagging.
+If a transient failure interrupts publishing after the tag already exists, re-run via `workflow_dispatch` on `.github/workflows/release.yml` with `tag: vX.Y.Z` rather than force-pushing or re-tagging (`.github/workflows/release.yml` serializes runs per tag with `cancel-in-progress: false` so retries never cancel an in-progress publish).
 
 ## 4. Post-Publish Verification
 

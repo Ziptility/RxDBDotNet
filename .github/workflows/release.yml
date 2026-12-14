@@ -11,6 +11,18 @@ on:
         required: true
         type: string
 
+concurrency:
+  group: >-
+    ${{
+      (
+        github.event_name == 'workflow_dispatch' &&
+        inputs.tag &&
+        format('release-publish-refs/tags/{0}', inputs.tag)
+      ) ||
+      format('release-publish-{0}', github.ref || github.run_id)
+    }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 

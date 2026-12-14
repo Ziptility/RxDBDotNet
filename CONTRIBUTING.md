@@ -11,7 +11,7 @@ All participants are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md
 ## Prerequisites
 
 - **.NET 8.0 SDK** (`global.json` pins the minimum SDK version)
-- **Python 3** (for repository hygiene guard scripts)
+- **Python 3.10+** (for repository hygiene and workflow guard scripts)
 - **JDK 17+** (for TLA+/TLC formal verification via `./scripts/check_tla.sh`)
 - **Docker** (or a compatible container runtime, for SQL Server & Redis integration tests and the example app)
 - **Node.js 22+ & npm** (for workflow tests in `scripts/test_triage_workflow.py` and `example/livedocs-client`)
@@ -31,12 +31,15 @@ All participants are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md
 Run these checks from the repository root before opening or updating a pull request:
 
 ```bash
-# 1. NuGet lockfile bijection, tracked-secret, coverage gate, and workflow guards
+# 1. NuGet lockfile bijection, tracked-secret, coverage gate, Python hygiene, and workflow guards
 python3 -B -m unittest scripts/test_check_nuget_lockfiles.py
 python3 -B scripts/check-nuget-lockfiles.py
 python3 -B -m unittest scripts/test_check_tracked_secrets.py
 python3 -B scripts/check-tracked-secrets.py
 python3 -B -m unittest scripts/test_check_coverage.py
+python3 -B -m unittest scripts/test_check_python_hygiene.py
+python3 -B scripts/check-python-hygiene.py
+python3 -B -m unittest scripts/test_workflows_security.py
 python3 -B -m unittest scripts/test_triage_workflow.py
 
 # 2. Locked restore, zero-warning Release build, and NuGet pack check

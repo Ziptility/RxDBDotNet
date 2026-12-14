@@ -26,6 +26,8 @@ Repository guide for contributors and coding agents working in `Ziptility/RxDBDo
   - `scripts/check-nuget-lockfiles.py` (+ `test_check_nuget_lockfiles.py`): Enforces a 1-to-1 bijection between tracked `.csproj` and canonical `packages.lock.json` files.
   - `scripts/check-tracked-secrets.py` (+ `test_check_tracked_secrets.py`): Fail-closed scanner preventing secret-shaped data in tracked files.
   - `scripts/check_coverage.py` (+ `test_check_coverage.py`): Fail-closed `100.00%` line and branch coverage gate across both `src/RxDBDotNet/` and `src/RxDBDotNet.SqlServer/`, rejecting any `InternalsVisibleTo` or `[ExcludeFromCodeCoverage]` in `src/`.
+  - `scripts/check-python-hygiene.py` (+ `test_check_python_hygiene.py`): Fail-closed Python 3.10+ stdlib-only `py_compile` and AST hygiene gate across `scripts/**/*.py` (rejects vacuous assertions, swallowed `AssertionError`, unseeded `random.*` calls, and `importlib.util.module_from_spec` calls missing `sys.modules` registration before `exec_module`).
+  - `scripts/test_workflows_security.py`: Cross-workflow static concurrency, minimal-permissions, SHA-pinning, `persist-credentials: false`, zero-`run:`-interpolation, and caller/callee non-deadlock guards across all `.github/workflows/*.yml` files.
   - `scripts/check_tla.sh` (+ `test_check_tla.py`): Deterministic TLC verification of `Protocol.cfg` and all five `Finding*.cfg` counterexamples.
 - `docs/`: User-facing guides (`getting-started.md`, `authentication-and-subscriptions.md`, `security-model.md`, `checkpoint-precision.md`, `formal-verification.md`, `migration-v1-to-v2.md`).
 - `.agents/skills/`: Portable workflow runbooks for verification, formal verification, and releases.
@@ -76,6 +78,10 @@ python3 -B scripts/check-nuget-lockfiles.py
 python3 -B -m unittest scripts/test_check_tracked_secrets.py
 python3 -B scripts/check-tracked-secrets.py
 python3 -B -m unittest scripts/test_check_coverage.py
+python3 -B -m unittest scripts/test_check_python_hygiene.py
+python3 -B scripts/check-python-hygiene.py
+python3 -B -m unittest scripts/test_workflows_security.py
+python3 -B -m unittest scripts/test_triage_workflow.py
 ```
 
 ### Build & NuGet Pack

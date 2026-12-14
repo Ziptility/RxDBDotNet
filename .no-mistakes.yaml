@@ -37,6 +37,20 @@ commands:
         exit 1
       fi
     fi
+    python3_is_310_plus() {
+      "$1" -B -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1
+    }
+    python_bin=""
+    if command -v python3 >/dev/null 2>&1 && python3_is_310_plus python3; then
+      python_bin="python3"
+    elif [ -f /opt/homebrew/bin/python3 ] && [ -x /opt/homebrew/bin/python3 ] && python3_is_310_plus /opt/homebrew/bin/python3; then
+      python_bin="/opt/homebrew/bin/python3"
+    elif [ -f /usr/local/bin/python3 ] && [ -x /usr/local/bin/python3 ] && python3_is_310_plus /usr/local/bin/python3; then
+      python_bin="/usr/local/bin/python3"
+    else
+      echo "lint-error: python3 >= 3.10 is required to run scripts/test_check_python_hygiene.py" >&2
+      exit 1
+    fi
     pack_dir=""
     cleanup_pack_dir() {
       if [ -n "$pack_dir" ]; then
@@ -46,14 +60,17 @@ commands:
     trap cleanup_pack_dir EXIT
     trap 'cleanup_pack_dir; exit 130' INT
     trap 'cleanup_pack_dir; exit 143' TERM
-    python3 -B -m unittest scripts/test_check_nuget_lockfiles.py
-    python3 -B scripts/check-nuget-lockfiles.py
-    python3 -B -m unittest scripts/test_check_tracked_secrets.py
-    python3 -B scripts/check-tracked-secrets.py
-    python3 -B -m unittest scripts/test_check_coverage.py
-    python3 -B -m unittest scripts/test_triage_workflow.py
+    "$python_bin" -B -m unittest scripts/test_check_nuget_lockfiles.py
+    "$python_bin" -B scripts/check-nuget-lockfiles.py
+    "$python_bin" -B -m unittest scripts/test_check_tracked_secrets.py
+    "$python_bin" -B scripts/check-tracked-secrets.py
+    "$python_bin" -B -m unittest scripts/test_check_coverage.py
+    "$python_bin" -B -m unittest scripts/test_check_python_hygiene.py
+    "$python_bin" -B scripts/check-python-hygiene.py
+    "$python_bin" -B -m unittest scripts/test_workflows_security.py
+    "$python_bin" -B -m unittest scripts/test_triage_workflow.py
     shellcheck scripts/check_tla.sh
-    python3 -B -m unittest scripts/test_check_tla.py
+    "$python_bin" -B -m unittest scripts/test_check_tla.py
     dotnet restore --locked-mode
     dotnet build --configuration Release --no-restore
     tmp_base="${TMPDIR:-/tmp}"

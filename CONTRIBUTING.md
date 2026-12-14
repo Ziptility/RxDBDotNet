@@ -31,12 +31,15 @@ All participants are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md
 Run these checks from the repository root before opening or updating a pull request:
 
 ```bash
-# 1. NuGet lockfile bijection, tracked-secret, coverage gate, and workflow guards
+# 1. NuGet lockfile bijection, tracked-secret, coverage gate, Python hygiene, and workflow guards
 python3 -B -m unittest scripts/test_check_nuget_lockfiles.py
 python3 -B scripts/check-nuget-lockfiles.py
 python3 -B -m unittest scripts/test_check_tracked_secrets.py
 python3 -B scripts/check-tracked-secrets.py
 python3 -B -m unittest scripts/test_check_coverage.py
+python3 -B -m unittest scripts/test_check_python_hygiene.py
+python3 -B scripts/check-python-hygiene.py
+python3 -B -m unittest scripts/test_workflows_security.py
 python3 -B -m unittest scripts/test_triage_workflow.py
 
 # 2. Locked restore, zero-warning Release build, and NuGet pack check

@@ -76,6 +76,15 @@ jobs:
       - name: Test coverage enforcement gate
         run: python3 -B -m unittest scripts/test_check_coverage.py
 
+      - name: Test Python AST hygiene guard
+        run: python3 -B -m unittest scripts/test_check_python_hygiene.py
+
+      - name: Check Python script hygiene
+        run: python3 -B scripts/check-python-hygiene.py
+
+      - name: Test cross-workflow concurrency and security guards
+        run: python3 -B -m unittest scripts/test_workflows_security.py
+
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:

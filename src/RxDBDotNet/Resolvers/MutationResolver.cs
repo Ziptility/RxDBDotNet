@@ -44,6 +44,7 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         AuthorizationHelper? authorizationHelper,
         CancellationToken cancellationToken)
     {
+        List<TDocument> result;
         var trackDiagnostics = ReplicationDiagnostics.IsEnabled();
         var previousPushId = trackDiagnostics ? ReplicationDiagnostics.BeginPushScope() : null;
         try
@@ -58,33 +59,35 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
             // This is an optimization to avoid unnecessary processing.
             if (documents == null || documents.Count == 0)
             {
-                return [];
+                result = [];
             }
-
-            try
+            else
             {
-                return await ExecutePushWithFallbackAsync(
-                        documents,
-                        documentService,
-                        currentUser,
-                        securityOptions,
-                        authorizationHelper,
-                        cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (DocumentConcurrencyException ex)
-            {
-                var resolvedConflicts = await ResolveConcurrencyConflictsAsync(documents, documentService, ex, cancellationToken)
-                    .ConfigureAwait(false);
-                if (resolvedConflicts.Count == 0)
+                try
                 {
-                    // Never return an empty conflict list after a rolled-back concurrency failure,
-                    // because RxDB interprets an empty array as a committed write.
-                    throw;
+                    result = await ExecutePushWithFallbackAsync(
+                            documents,
+                            documentService,
+                            currentUser,
+                            securityOptions,
+                            authorizationHelper,
+                            cancellationToken)
+                        .ConfigureAwait(false);
                 }
+                catch (DocumentConcurrencyException ex)
+                {
+                    var resolvedConflicts = await ResolveConcurrencyConflictsAsync(documents, documentService, ex, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (resolvedConflicts.Count == 0)
+                    {
+                        // Never return an empty conflict list after a rolled-back concurrency failure,
+                        // because RxDB interprets an empty array as a committed write.
+                        throw;
+                    }
 
-                EmitPushConcurrencyConflict(currentUser, ex, resolvedConflicts);
-                return resolvedConflicts;
+                    EmitPushConcurrencyConflict(currentUser, ex, resolvedConflicts);
+                    result = resolvedConflicts;
+                }
             }
         }
         finally
@@ -94,6 +97,8 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
                 ReplicationDiagnostics.EndPushScope(previousPushId);
             }
         }
+
+        return result;
     }
 
     private static async Task<List<TDocument>> ExecutePushWithFallbackAsync(

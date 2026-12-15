@@ -1,0 +1,32 @@
+name = "rxdb_verify_specification"
+defaultTargets = ["RxDBVerifySpecification"]
+lintDriver = "regula/lint"
+lintDriverArgs = ["standard-logical"]
+
+[[require]]
+name = "lean-intent"
+git = "https://github.com/rbeauchamp/lean-intent"
+rev = "v0.8.0"
+
+[[require]]
+name = "regula"
+git = "https://github.com/rbeauchamp/regula"
+rev = "v0.19.1"
+
+[[require]]
+name = "rxdb-verify"
+path = ".."
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+warningAsError = true
+linter.redundantVisibility = true
+linter.omit = true
+linter.extra.dupNamespace = true
+linter.extra.unnecessarySeqFocus = true
+linter.extra.unreachableTactic = true
+
+[[lean_lib]]
+name = "RxDBVerifySpecification"
+globs = ["RxDBVerifySpecification.+"]

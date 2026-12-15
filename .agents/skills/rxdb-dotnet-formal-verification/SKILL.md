@@ -42,12 +42,7 @@ python3 -B -m unittest scripts/test_check_tla.py
 
 Then run the authoritative Lean 4 `tools/rxdb-verify/` build, `regula`, `lean-intent`, and `no-comments` gates documented in [formal/replication-protocol/README.md](../../../formal/replication-protocol/README.md#tlc-trace-validation-tracevalidationtla).
 
-What `./scripts/check_tla.sh` guarantees:
-
-1. Downloads `tlaplus/tlaplus` `v1.7.4` `tla2tools.jar` into `${XDG_CACHE_HOME:-$HOME/.cache}/rxdbdotnet/tla2tools-v1.7.4.jar` (overridable via `TLA2TOOLS_CACHE`) and verifies its pinned SHA-256 checksum fail-closed before invoking Java.
-2. Verifies `Protocol.cfg` explicitly declares `CHECK_DEADLOCK TRUE` and no `Finding*.cfg` disables deadlock checking.
-3. Runs TLC deterministically (`-workers 1 -fp 0 -seed 1`) into a disposable temporary `-metadir` so zero `states/` artifacts pollute the working tree.
-4. Confirms `Protocol.cfg` completes with `"Model checking completed. No error has been found."` and every `Finding*.cfg` triggers its exact expected violation.
+See [docs/formal-verification.md](../../../docs/formal-verification.md#running-tlc-locally) for `./scripts/check_tla.sh` guarantees (SHA-256 `tla2tools.jar` verification, deadlock-check enforcement, deterministic flags, and per-invocation temporary directory isolation).
 
 To run live runtime TLC trace validation and `RxDBVerifyCLI` boundary tests locally (after `./scripts/check_tla.sh` caches `tla2tools.jar`; requires Docker for `SqlServerTlaTraceValidationTests`, or use `FullyQualifiedName~TraceValidation.TlaTraceValidationTests|FullyQualifiedName~RxdbVerifyCliBoundaryTests` for non-Docker tests only):
 

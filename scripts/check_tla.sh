@@ -190,8 +190,15 @@ run_tlc() {
     local cfg_path="$1"
     local meta_dir="$2"
     local out_file="$3"
+    local java_tmp_dir="${meta_dir}-tmp"
 
-    java -XX:+UseParallelGC \
+    if ! mkdir "$java_tmp_dir" 2>"$out_file"; then
+        echo "Error: failed to create isolated Java temp directory ${java_tmp_dir}" >>"$out_file"
+        return 1
+    fi
+
+    TMPDIR="$java_tmp_dir" java -XX:+UseParallelGC \
+        "-Djava.io.tmpdir=${java_tmp_dir}" \
         -cp "$TLA_JAR" \
         tlc2.TLC \
         -workers "$TLC_WORKERS" \

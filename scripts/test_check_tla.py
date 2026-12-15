@@ -209,7 +209,25 @@ class CheckTlaScriptTests(unittest.TestCase):
                 f"LOG_PATH = Path({str(java_log)!r})\n"
                 "args = sys.argv[1:]\n"
                 "with LOG_PATH.open('a', encoding='utf-8') as fh:\n"
-                "    fh.write(json.dumps({'args': args, 'cwd': os.getcwd()}) + '\\n')\n"
+                "    java_tmp = ''\n"
+                "    saw_main = False\n"
+                "    tmp_before_main = False\n"
+                "    for arg in args:\n"
+                "        if arg.startswith('-Djava.io.tmpdir='):\n"
+                "            java_tmp = arg[len('-Djava.io.tmpdir='):]\n"
+                "            if not saw_main:\n"
+                "                tmp_before_main = True\n"
+                "        elif arg == 'tlc2.TLC':\n"
+                "            saw_main = True\n"
+                "    java_tmp_is_real_dir = bool(java_tmp) and os.path.isdir(java_tmp) and not os.path.islink(java_tmp)\n"
+                "    fh.write(json.dumps({\n"
+                "        'args': args,\n"
+                "        'cwd': os.getcwd(),\n"
+                "        'tmpdir_env': os.environ.get('TMPDIR', ''),\n"
+                "        'java_tmp': java_tmp,\n"
+                "        'java_tmp_before_main': tmp_before_main,\n"
+                "        'java_tmp_is_real_dir': java_tmp_is_real_dir,\n"
+                "    }) + '\\n')\n"
                 "cfg_name = ''\n"
                 "if '-config' in args:\n"
                 "    idx = args.index('-config')\n"
@@ -318,6 +336,7 @@ class CheckTlaScriptTests(unittest.TestCase):
         self.assertEqual(len(calls), len(EXPECTED_CONFIGS))
         seen_cfgs: list[str] = []
         meta_parents: set[Path] = set()
+        seen_java_tmps: set[Path] = set()
         for call in calls:
             args = call["args"]
             assert isinstance(args, list)
@@ -334,12 +353,28 @@ class CheckTlaScriptTests(unittest.TestCase):
             cfg_idx = args.index("-config")
             seen_cfgs.append(Path(args[cfg_idx + 1]).name)
             meta_idx = args.index("-metadir")
-            meta_parents.add(Path(args[meta_idx + 1]).parent)
+            meta_dir = Path(args[meta_idx + 1])
+            meta_parents.add(meta_dir.parent)
+            java_tmp_str = str(call["java_tmp"])
+            self.assertTrue(java_tmp_str, "java must be invoked with -Djava.io.tmpdir=<isolated-dir>")
+            self.assertTrue(call["java_tmp_before_main"], "-Djava.io.tmpdir must precede tlc2.TLC")
+            self.assertTrue(call["java_tmp_is_real_dir"], f"isolated java.io.tmpdir must exist before java runs: {java_tmp_str}")
+            java_tmp = Path(java_tmp_str)
+            self.assertEqual(str(call["tmpdir_env"]), java_tmp_str)
+            self.assertEqual(java_tmp.parent, meta_dir.parent)
+            self.assertEqual(meta_dir.parent.parent.resolve(), self.tmp_work.resolve())
+            self.assertNotEqual(java_tmp.resolve(), self.tmp_work.resolve())
+            self.assertNotIn(java_tmp, seen_java_tmps)
+            seen_java_tmps.add(java_tmp)
             self.assertEqual(Path(args[-1]).resolve(), (self.spec_dir / "RxDBReplicationProtocol.tla").resolve())
 
         self.assertEqual(seen_cfgs, EXPECTED_CONFIGS)
+        self.assertEqual(len(seen_java_tmps), len(EXPECTED_CONFIGS))
+        for java_tmp in seen_java_tmps:
+            self.assertFalse(java_tmp.exists(), f"isolated java.io.tmpdir was not cleaned up: {java_tmp}")
         for meta_parent in meta_parents:
             self.assertFalse(meta_parent.exists(), f"TMP_META_ROOT was not cleaned up: {meta_parent}")
+        self.assertEqual(list(self.tmp_work.iterdir()), [])
 
         after_entries = sorted(p.relative_to(self.repo).as_posix() for p in self.repo.rglob("*"))
         self.assertEqual(before_entries, after_entries)
@@ -968,6 +1003,31 @@ class CheckTlaScriptTests(unittest.TestCase):
                 res = self._run_script(env)
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn(expected_err, res.stderr)
+
+    def test_failed_java_tmpdir_creation_fails_closed_without_invoking_java(self) -> None:
+        cached_jar = self._seed_valid_cache()
+        env, java_log, _ = self._build_env(extra_env={"TLA2TOOLS_CACHE": str(cached_jar)})
+        bin_dir = Path(env["PATH"])
+        real_mkdir = shutil.which("mkdir")
+        self.assertIsNotNone(real_mkdir)
+        mkdir_path = bin_dir / "mkdir"
+        mkdir_path.unlink()
+        _write_python_shim(
+            bin_dir,
+            "mkdir",
+            "import os, sys\n"
+            f"REAL_MKDIR = {str(real_mkdir)!r}\n"
+            "if any(arg.endswith('-tmp') for arg in sys.argv[1:]):\n"
+            "    sys.stderr.write('simulated mkdir failure\\n')\n"
+            "    raise SystemExit(1)\n"
+            "os.execv(REAL_MKDIR, [REAL_MKDIR, *sys.argv[1:]])\n",
+        )
+
+        res = self._run_script(env)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(f"failed to create isolated Java temp directory {self.tmp_work}/check_tla.", res.stderr)
+        self.assertEqual(self._read_jsonl(java_log), [])
+        self.assertEqual(list(self.tmp_work.iterdir()), [])
 
 
 if __name__ == "__main__":

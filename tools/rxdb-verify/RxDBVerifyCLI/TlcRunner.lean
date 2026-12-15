@@ -93,37 +93,48 @@ def runTlcOnTrace (tlaModuleText : String) (specDir tlaJarAbs : System.FilePath)
           | Except.error e => pure (Except.error e)
           | Except.ok () =>
             let metaDir := workDir / "meta"
-            let procRes : Except String IO.Process.Output ← try
-              let out ← IO.Process.output {
-                cmd := "java"
-                args := #[
-                  "-XX:+UseParallelGC",
-                  "-cp", tlaJarAbs.toString,
-                  "tlc2.TLC",
-                  "-workers", tlcWorkers,
-                  "-fp", tlcFp,
-                  "-seed", tlcSeed,
-                  "-cleanup",
-                  "-metadir", metaDir.toString,
-                  "-config", (workDir / "TraceValidation.cfg").toString,
-                  (workDir / "TraceValidation.tla").toString
-                ]
-                cwd := some workDir
-              }
-              pure (Except.ok out)
+            let javaTmpDir := workDir / "tmp"
+            let createTmpRes : Except String Unit ← try
+              IO.FS.createDir javaTmpDir
+              pure (Except.ok ())
             catch e =>
-              pure (Except.error s!"java (JDK 17+) is required on PATH to run TLC trace validation ({e})")
-            match procRes with
+              pure (Except.error s!"Failed to create isolated Java temp directory {javaTmpDir}: {e}")
+            match createTmpRes with
             | Except.error e => pure (Except.error e)
-            | Except.ok out =>
-              if out.exitCode == 126 || out.exitCode == 127 ||
-                  RxDBVerifyCore.TlcOutcome.containsSubstr "could not execute external process" out.stderr then
-                pure (Except.error s!"java (JDK 17+) is required on PATH to run TLC trace validation ({out.stderr.trimAscii.toString})")
-              else
-                let combined := out.stdout ++ out.stderr
-                let rc : Int := Int.ofNat out.exitCode.toNat
-                let ok := RxDBVerifyCore.TlcOutcome.checkTlcOutcome expectFailure rc combined
-                pure (.ok (ok, combined))
+            | Except.ok () =>
+              let procRes : Except String IO.Process.Output ← try
+                let out ← IO.Process.output {
+                  cmd := "java"
+                  args := #[
+                    "-XX:+UseParallelGC",
+                    s!"-Djava.io.tmpdir={javaTmpDir}",
+                    "-cp", tlaJarAbs.toString,
+                    "tlc2.TLC",
+                    "-workers", tlcWorkers,
+                    "-fp", tlcFp,
+                    "-seed", tlcSeed,
+                    "-cleanup",
+                    "-metadir", metaDir.toString,
+                    "-config", (workDir / "TraceValidation.cfg").toString,
+                    (workDir / "TraceValidation.tla").toString
+                  ]
+                  cwd := some workDir
+                  env := #[("TMPDIR", some javaTmpDir.toString)]
+                }
+                pure (Except.ok out)
+              catch e =>
+                pure (Except.error s!"java (JDK 17+) is required on PATH to run TLC trace validation ({e})")
+              match procRes with
+              | Except.error e => pure (Except.error e)
+              | Except.ok out =>
+                if out.exitCode == 126 || out.exitCode == 127 ||
+                    RxDBVerifyCore.TlcOutcome.containsSubstr "could not execute external process" out.stderr then
+                  pure (Except.error s!"java (JDK 17+) is required on PATH to run TLC trace validation ({out.stderr.trimAscii.toString})")
+                else
+                  let combined := out.stdout ++ out.stderr
+                  let rc : Int := Int.ofNat out.exitCode.toNat
+                  let ok := RxDBVerifyCore.TlcOutcome.checkTlcOutcome expectFailure rc combined
+                  pure (.ok (ok, combined))
       finally
         cleanupDirQuiet workDir
 

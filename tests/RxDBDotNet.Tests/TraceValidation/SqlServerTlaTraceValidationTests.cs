@@ -107,16 +107,31 @@ public sealed class SqlServerTlaTraceValidationTests : IAsyncLifetime
     {
         if (_testContext != null)
         {
-            if (!string.IsNullOrEmpty(_seededPrefix))
+            try
             {
-                await using var scope = _testContext.Factory.Services.CreateAsyncScope();
-                var dbContext = scope.ServiceProvider.GetRequiredService<LiveDocsDbContext>();
-                await dbContext.Workspaces
-                    .Where(w => w.Name.StartsWith(_seededPrefix))
-                    .ExecuteDeleteAsync();
-            }
+                if (!string.IsNullOrEmpty(_seededPrefix))
+                {
+                    await using var scope = _testContext.Factory.Services.CreateAsyncScope();
+                    var dbContext = scope.ServiceProvider.GetRequiredService<LiveDocsDbContext>();
 
-            await _testContext.DisposeAsync();
+                    await dbContext.LiveDocs
+                        .Where(d => d.Workspace!.Name.StartsWith(_seededPrefix)
+                                    || d.Owner!.Workspace!.Name.StartsWith(_seededPrefix))
+                        .ExecuteDeleteAsync();
+
+                    await dbContext.Users
+                        .Where(u => u.Workspace!.Name.StartsWith(_seededPrefix))
+                        .ExecuteDeleteAsync();
+
+                    await dbContext.Workspaces
+                        .Where(w => w.Name.StartsWith(_seededPrefix))
+                        .ExecuteDeleteAsync();
+                }
+            }
+            finally
+            {
+                await _testContext.DisposeAsync();
+            }
         }
     }
 

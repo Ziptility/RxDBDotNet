@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT_PATH = Path(__file__).with_name("validate_tla_traces.py")
 SPEC_DIR = Path(__file__).resolve().parent.parent / "formal" / "replication-protocol"
@@ -51,10 +54,18 @@ class ValidateTlaTracesBoundaryTests(unittest.TestCase):
         self.addCleanup(self._tmpdir.cleanup)
         self.root = Path(self._tmpdir.name)
 
-    def _run_cli(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    def _run_cli(
+        self,
+        *args: str,
+        env: dict[str, str | None] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         run_env = os.environ.copy()
         if env is not None:
-            run_env.update(env)
+            for key, value in env.items():
+                if value is None:
+                    run_env.pop(key, None)
+                else:
+                    run_env[key] = value
         return subprocess.run(
             [sys.executable, "-B", str(SCRIPT_PATH), *args],
             stdout=subprocess.PIPE,
@@ -187,6 +198,24 @@ class ValidateTlaTracesBoundaryTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("symlink", proc.stderr)
 
+        missing_dir = self.root / "does-not-exist"
+        proc_missing = self._run_cli("--translate-only", "--spec-dir", str(missing_dir), str(trace))
+        self.assertEqual(proc_missing.returncode, 2)
+        self.assertIn("does not exist", proc_missing.stderr)
+
+        not_a_dir = self.root / "spec-file.txt"
+        not_a_dir.write_text("not a dir", encoding="utf-8")
+        proc_file = self._run_cli("--translate-only", "--spec-dir", str(not_a_dir), str(trace))
+        self.assertEqual(proc_file.returncode, 2)
+        self.assertIn("must be a directory", proc_file.stderr)
+
+        proc_double_slash = self._run_cli("--translate-only", "--spec-dir", f"{SPEC_DIR}//", str(trace))
+        self.assertEqual(proc_double_slash.returncode, 2)
+        self.assertIn("non-canonical", proc_double_slash.stderr)
+
+        proc_single_slash = self._run_cli("--translate-only", "--spec-dir", f"{SPEC_DIR}/", str(trace))
+        self.assertEqual(proc_single_slash.returncode, 0, proc_single_slash.stderr)
+
     def test_translate_only_succeeds_and_preserves_guid_ordinal_order(self) -> None:
         trace = _write_ndjson(
             self.root / "tie.ndjson",
@@ -256,12 +285,17 @@ class ValidateTlaTracesBoundaryTests(unittest.TestCase):
             ],
         )
 
-        # Duplicate slashes, dot segments, trailing slash on file path, leading/trailing whitespace, directory-as-file.
+        # Empty, duplicate slashes, dot segments, trailing slash on file path, leading/trailing whitespace,
+        # interior ASCII control chars, and directory-as-file.
         bad_paths = [
+            "",
             f"{self.root}//valid.ndjson",
             f"{self.root}/./valid.ndjson",
             f"{valid_trace}/",
             f" {valid_trace}",
+            f"{self.root}/bad\nname.ndjson",
+            f"{self.root}/bad\tname.ndjson",
+            f"{self.root}/bad\x7fname.ndjson",
             str(self.root),
         ]
         if os.sep != "\\":
@@ -271,15 +305,296 @@ class ValidateTlaTracesBoundaryTests(unittest.TestCase):
             proc = self._run_cli("--translate-only", bad)
             self.assertEqual(proc.returncode, 2, f"Expected exit 2 for {bad!r}, got {proc.returncode}: {proc.stderr}")
 
-        # Whitespace or traversal in TLA2TOOLS_CACHE / XDG_CACHE_HOME fails closed when resolving the jar.
-        for env_override in (
+        # --tla-jar must still fail closed under --translate-only and reject symlinks/directories/control chars.
+        real_jar = self.root / "dummy.jar"
+        real_jar.write_bytes(b"not-a-valid-jar")
+        sym_jar = self.root / "sym.jar"
+        sym_jar.symlink_to(real_jar)
+
+        for bad_jar in (
+            "",
+            "../escape.jar",
+            f"{self.root}/bad\n.jar",
+            str(sym_jar),
+            str(self.root),
+        ):
+            proc_t = self._run_cli("--translate-only", "--tla-jar", bad_jar, str(valid_trace))
+            self.assertEqual(proc_t.returncode, 2, f"Expected exit 2 for --translate-only --tla-jar={bad_jar!r}: {proc_t.stderr}")
+
+            proc_f = self._run_cli("--tla-jar", bad_jar, str(valid_trace))
+            self.assertEqual(proc_f.returncode, 2, f"Expected exit 2 for --tla-jar={bad_jar!r}: {proc_f.stderr}")
+
+        self.assertEqual(MOD.main(["--translate-only", "--tla-jar", "bad\x00.jar", str(valid_trace)]), 2)
+
+        # Invalid or unset TLA2TOOLS_CACHE / XDG_CACHE_HOME / HOME fail closed when resolving the jar.
+        env_overrides: tuple[dict[str, str | None], ...] = (
             {"TLA2TOOLS_CACHE": "   "},
             {"TLA2TOOLS_CACHE": str(self.root / ".." / "bad.jar")},
+            {"TLA2TOOLS_CACHE": f"{self.root}/bad\x1b.jar"},
             {"TLA2TOOLS_CACHE": "", "XDG_CACHE_HOME": "   "},
             {"TLA2TOOLS_CACHE": "", "XDG_CACHE_HOME": str(self.root) + "/../cache"},
-        ):
+            {"TLA2TOOLS_CACHE": "", "XDG_CACHE_HOME": f"{self.root}/cache///"},
+            {"TLA2TOOLS_CACHE": "", "XDG_CACHE_HOME": f"{self.root}/cache\n"},
+            {"TLA2TOOLS_CACHE": "", "XDG_CACHE_HOME": "", "HOME": "   "},
+            {"TLA2TOOLS_CACHE": "", "XDG_CACHE_HOME": "", "HOME": str(self.root) + "/../home"},
+            {"TLA2TOOLS_CACHE": "", "XDG_CACHE_HOME": "", "HOME": f"{self.root}/home//"},
+            {"TLA2TOOLS_CACHE": None, "XDG_CACHE_HOME": None, "HOME": None},
+        )
+        for env_override in env_overrides:
             proc = self._run_cli(str(valid_trace), env=env_override)
             self.assertEqual(proc.returncode, 2, f"Expected exit 2 for env={env_override!r}: {proc.stderr}")
+
+    def test_rejects_file_level_trace_errors(self) -> None:
+        # Nonexistent trace file.
+        proc_missing = self._run_cli("--translate-only", str(self.root / "missing.ndjson"))
+        self.assertEqual(proc_missing.returncode, 2)
+        self.assertIn("does not exist", proc_missing.stderr)
+
+        # Invalid UTF-8 trace file.
+        bad_utf8 = self.root / "bad-utf8.ndjson"
+        bad_utf8.write_bytes(b"\xff\xfe\x80\x81\n")
+        proc_utf8 = self._run_cli("--translate-only", str(bad_utf8))
+        self.assertEqual(proc_utf8.returncode, 2)
+        self.assertIn("UTF-8", proc_utf8.stderr)
+
+        # Oversized trace file (> MAX_TRACE_FILE_BYTES).
+        oversized = self.root / "oversized.ndjson"
+        with open(oversized, "wb") as handle:
+            handle.truncate(MOD.MAX_TRACE_FILE_BYTES + 1)
+        proc_big = self._run_cli("--translate-only", str(oversized))
+        self.assertEqual(proc_big.returncode, 2)
+        self.assertIn("maximum size", proc_big.stderr)
+
+        # Fewer than 2 non-empty lines (header only).
+        one_line = _write_ndjson(
+            self.root / "one-line.ndjson",
+            [
+                {
+                    "kind": "header",
+                    "schemaVersion": 1,
+                    "scenario": "one",
+                    "clients": {"reader": {"perms": ["Read"], "pull": True}},
+                    "initialDocuments": [],
+                    "initialCheckpoints": {"reader": None},
+                }
+            ],
+        )
+        proc_short = self._run_cli("--translate-only", str(one_line))
+        self.assertEqual(proc_short.returncode, 2)
+        self.assertIn("at least one event", proc_short.stderr)
+
+        # More than MAX_TRACE_EVENTS event lines.
+        header_line = json.dumps(
+            {
+                "kind": "header",
+                "schemaVersion": 1,
+                "scenario": "too-many",
+                "clients": {"reader": {"perms": ["Read"], "pull": True}},
+                "initialDocuments": [],
+                "initialCheckpoints": {"reader": None},
+            },
+            separators=(",", ":"),
+        )
+        event_line = json.dumps(
+            {
+                "kind": "event",
+                "action": "Pull",
+                "client": "reader",
+                "limit": 1,
+                "inCp": None,
+                "outCp": None,
+                "returnedIds": [],
+            },
+            separators=(",", ":"),
+        )
+        too_many = self.root / "too-many-events.ndjson"
+        too_many.write_text(
+            header_line + "\n" + ((event_line + "\n") * (MOD.MAX_TRACE_EVENTS + 1)),
+            encoding="utf-8",
+        )
+        proc_many = self._run_cli("--translate-only", str(too_many))
+        self.assertEqual(proc_many.returncode, 2)
+        self.assertIn("maximum", proc_many.stderr)
+
+    def test_rejects_header_schema_and_required_event_field_violations(self) -> None:
+        ts1 = "2026-04-15T14:30:00.1000000Z"
+        doc1 = "00000000-0000-0000-0000-000000000001"
+        base_header = {
+            "kind": "header",
+            "schemaVersion": 1,
+            "scenario": "ok",
+            "clients": {
+                "reader": {"perms": ["Read"], "pull": True},
+                "writer": {"perms": ["Read", "Create", "Update"], "pull": False},
+                "subT1": {"perms": ["Read"], "subscriber": True, "subTopics": ["t1"]},
+            },
+            "initialDocuments": [],
+            "initialCheckpoints": {"reader": None},
+        }
+        ok_pull = {
+            "kind": "event",
+            "action": "Pull",
+            "client": "reader",
+            "limit": 1,
+            "inCp": None,
+            "outCp": None,
+            "returnedIds": [],
+        }
+
+        cases: list[tuple[str, list[dict[str, object]], str]] = [
+            ("schema_bool_true", [{**base_header, "schemaVersion": True}, ok_pull], "schemaVersion"),
+            ("schema_float", [{**base_header, "schemaVersion": 1.0}, ok_pull], "schemaVersion"),
+            ("header_kind_mismatch", [{**base_header, "kind": "event"}, ok_pull], "kind='header'"),
+            ("event_kind_mismatch", [base_header, {**ok_pull, "kind": "header"}], "kind='event'"),
+            ("tla_injection_scenario", [{**base_header, "scenario": 'evil" \\/ TRUE'}, ok_pull], "unsupported characters"),
+            ("tla_injection_client", [{**base_header, "clients": {'bad"client': {"perms": ["Read"]}}}, ok_pull], "unsupported characters"),
+            ("empty_clients", [{**base_header, "clients": {}}, ok_pull], "at least one client"),
+            ("invalid_perms", [{**base_header, "clients": {"reader": {"perms": ["Admin"], "pull": True}}}, ok_pull], "Unsupported permission"),
+            (
+                "duplicate_initial_doc_ids",
+                [
+                    {
+                        **base_header,
+                        "initialDocuments": [
+                            {"id": doc1, "updatedAt": ts1, "isDeleted": False, "topics": ["t1"], "value": "v1"},
+                            {"id": doc1, "updatedAt": ts1, "isDeleted": False, "topics": ["t1"], "value": "v2"},
+                        ],
+                    },
+                    ok_pull,
+                ],
+                "Duplicate initial document id",
+            ),
+            (
+                "non_pull_initial_checkpoint",
+                [{**base_header, "initialCheckpoints": {"writer": None}}, ok_pull],
+                "pull=true",
+            ),
+            (
+                "partial_initial_checkpoint_no_ts",
+                [{**base_header, "initialCheckpoints": {"reader": {"lastDocumentId": doc1}}}, ok_pull],
+                "updatedAt",
+            ),
+            (
+                "partial_pull_cp_no_ts",
+                [base_header, {**ok_pull, "inCp": {"lastDocumentId": doc1, "updatedAt": None}}],
+                "updatedAt",
+            ),
+            (
+                "partial_pull_cp_no_id",
+                [base_header, {**ok_pull, "outCp": {"lastDocumentId": None, "updatedAt": ts1}}],
+                "lastDocumentId",
+            ),
+            (
+                "empty_dict_pull_cp",
+                [base_header, {**ok_pull, "inCp": {}}],
+                "Missing required field",
+            ),
+            ("limit_bool_true", [base_header, {**ok_pull, "limit": True}], "limit"),
+            (
+                "invalid_push_commit_outcome",
+                [base_header, {"kind": "event", "action": "PushCommit", "client": "writer", "outcome": "RolledBack"}],
+                "Unsupported PushCommit outcome",
+            ),
+            ("pull_missing_inCp", [base_header, {"kind": "event", "action": "Pull", "client": "reader", "limit": 1, "outCp": None, "returnedIds": []}], "Missing required field"),
+            ("pull_missing_outCp", [base_header, {"kind": "event", "action": "Pull", "client": "reader", "limit": 1, "inCp": None, "returnedIds": []}], "Missing required field"),
+            ("pull_missing_returnedIds", [base_header, {"kind": "event", "action": "Pull", "client": "reader", "limit": 1, "inCp": None, "outCp": None}], "Missing required field"),
+            ("read_denied_missing_disclosedIds", [base_header, {"kind": "event", "action": "PushReadDenied", "client": "writer"}], "Missing required field"),
+            (
+                "categorize_missing_conflictIds",
+                [
+                    base_header,
+                    {
+                        "kind": "event",
+                        "action": "PushCategorize",
+                        "client": "writer",
+                        "batch": [{"docId": doc1, "assumed": None, "newVal": "v1", "del": False, "topics": ["t1"]}],
+                        "createIds": [doc1],
+                        "updateIds": [],
+                    },
+                ],
+                "Missing required field",
+            ),
+            (
+                "categorize_missing_createIds",
+                [
+                    base_header,
+                    {
+                        "kind": "event",
+                        "action": "PushCategorize",
+                        "client": "writer",
+                        "batch": [{"docId": doc1, "assumed": None, "newVal": "v1", "del": False, "topics": ["t1"]}],
+                        "conflictIds": [],
+                        "updateIds": [],
+                    },
+                ],
+                "Missing required field",
+            ),
+            (
+                "categorize_missing_updateIds",
+                [
+                    base_header,
+                    {
+                        "kind": "event",
+                        "action": "PushCategorize",
+                        "client": "writer",
+                        "batch": [{"docId": doc1, "assumed": None, "newVal": "v1", "del": False, "topics": ["t1"]}],
+                        "conflictIds": [],
+                        "createIds": [doc1],
+                    },
+                ],
+                "Missing required field",
+            ),
+            ("write_denied_missing_stagedWrites", [base_header, {"kind": "event", "action": "PushWriteDenied", "client": "writer"}], "Missing required field"),
+            ("apply_missing_stagedWrites", [base_header, {"kind": "event", "action": "PushApply", "client": "writer"}], "Missing required field"),
+            ("occ_commit_missing_returnedConflictIds", [base_header, {"kind": "event", "action": "PushCommit", "client": "writer", "outcome": "OccConflict"}], "Missing required field"),
+            ("broadcast_missing_docs", [base_header, {"kind": "event", "action": "SubscriptionBroadcast"}], "Missing required field"),
+            ("deliver_missing_deliveredDocs", [base_header, {"kind": "event", "action": "DeliverSubscription", "client": "subT1"}], "Missing required field"),
+        ]
+
+        for name, records, expected_msg in cases:
+            path = _write_ndjson(self.root / f"{name}.ndjson", records)
+            proc = self._run_cli("--translate-only", str(path))
+            self.assertEqual(proc.returncode, 2, f"{name}: rc={proc.returncode} stderr={proc.stderr}")
+            self.assertIn(expected_msg, proc.stderr, f"{name}: stderr={proc.stderr}")
+
+    def test_uncommitted_tx_at_epoch_zero_ticks_preserves_version_history(self) -> None:
+        epoch_ts = "0001-01-01T00:00:00.0000000Z"
+        doc1 = "00000000-0000-0000-0000-000000000001"
+        trace_path = _write_ndjson(
+            self.root / "epoch_uncommitted.ndjson",
+            [
+                {
+                    "kind": "header",
+                    "schemaVersion": 1,
+                    "scenario": "epoch-zero-ticks",
+                    "clients": {"writer": {"perms": ["Read", "Update"], "pull": False}},
+                    "initialDocuments": [],
+                    "initialCheckpoints": {},
+                },
+                {"kind": "event", "action": "UncommittedTxBegin", "docId": doc1, "stampedTs": epoch_ts},
+                {"kind": "event", "action": "UncommittedTxCommit", "docId": doc1, "newVal": "v1", "del": False, "topics": ["t1"]},
+                {
+                    "kind": "event",
+                    "action": "PushCategorize",
+                    "client": "writer",
+                    "batch": [
+                        {
+                            "docId": doc1,
+                            "assumed": {"value": "v1", "updatedAt": epoch_ts, "isDeleted": False},
+                            "newVal": "v2",
+                            "del": False,
+                            "topics": ["t1"],
+                        }
+                    ],
+                    "conflictIds": [],
+                    "createIds": [],
+                    "updateIds": [doc1],
+                },
+            ],
+        )
+        parsed = MOD.parse_ndjson_trace(trace_path)
+        tla_text = MOD.translate_trace_to_tla(parsed)
+        self.assertIn("assumed |-> [ver |-> 1,", tla_text)
 
     def test_rejects_empty_batch_empty_staged_writes_and_malformed_events(self) -> None:
         base_header = {
@@ -970,6 +1285,160 @@ class ValidateTlaTracesRealTlcTests(unittest.TestCase):
                 },
             ],
         )
+
+    def test_oserror_during_tlc_execution_exits_2_without_traceback(self) -> None:
+        trace_path = _write_ndjson(
+            self.root / "simple_valid.ndjson",
+            [
+                {
+                    "kind": "header",
+                    "schemaVersion": 1,
+                    "scenario": "simple-ok",
+                    "clients": {"reader": {"perms": ["Read"], "pull": True}},
+                    "initialDocuments": [],
+                    "initialCheckpoints": {"reader": None},
+                },
+                {
+                    "kind": "event",
+                    "action": "Pull",
+                    "client": "reader",
+                    "limit": 1,
+                    "inCp": None,
+                    "outCp": None,
+                    "returnedIds": [],
+                },
+            ],
+        )
+
+        # Executable java stub with broken shebang passes shutil.which() and raises OSError in subprocess.run.
+        fake_bin = self.root / "fake-bin"
+        fake_bin.mkdir()
+        fake_java = fake_bin / "java"
+        fake_java.write_text("#!/nonexistent-rxdb-java-interp\n", encoding="utf-8")
+        fake_java.chmod(0o755)
+        bad_java_env = os.environ.copy()
+        bad_java_env["PATH"] = str(fake_bin)
+        proc_java = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPT_PATH),
+                "--spec-dir",
+                str(SPEC_DIR),
+                "--tla-jar",
+                str(self.tla_jar),
+                str(trace_path),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=bad_java_env,
+            check=False,
+        )
+        self.assertEqual(proc_java.returncode, 2, proc_java.stderr)
+        self.assertIn("trace-validation-error:", proc_java.stderr)
+        self.assertNotIn("Traceback", proc_java.stderr)
+
+        # Non-executable java on PATH fails closed with exit 2.
+        fake_java.chmod(0o644)
+        proc_noexec = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPT_PATH),
+                "--spec-dir",
+                str(SPEC_DIR),
+                "--tla-jar",
+                str(self.tla_jar),
+                str(trace_path),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=bad_java_env,
+            check=False,
+        )
+        self.assertEqual(proc_noexec.returncode, 2, proc_noexec.stderr)
+        self.assertIn("trace-validation-error:", proc_noexec.stderr)
+        self.assertNotIn("Traceback", proc_noexec.stderr)
+
+        # OSError from TemporaryDirectory is caught and exits with code 2 (no unhandled traceback).
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(MOD.tempfile, "TemporaryDirectory", side_effect=PermissionError("unwritable tmpdir")),
+            contextlib.redirect_stderr(stderr_buf),
+        ):
+            rc = MOD.main(["--spec-dir", str(SPEC_DIR), "--tla-jar", str(self.tla_jar), str(trace_path)])
+        self.assertEqual(rc, 2)
+        self.assertIn("trace-validation-error:", stderr_buf.getvalue())
+        self.assertNotIn("Traceback", stderr_buf.getvalue())
+
+    def test_tampered_trace_without_expect_failure_or_mismatched_expect_failure_exits_1(self) -> None:
+        ts1 = "2026-04-15T14:30:00.1000000Z"
+        doc1 = "00000000-0000-0000-0000-000000000001"
+        tampered_path = _write_ndjson(
+            self.root / "tampered_no_expect.ndjson",
+            [
+                {
+                    "kind": "header",
+                    "schemaVersion": 1,
+                    "scenario": "tampered-unauth-exit1",
+                    "clients": {"unauth": {"perms": [], "pull": False}},
+                    "initialDocuments": [
+                        {"id": doc1, "updatedAt": ts1, "isDeleted": False, "topics": ["t1"], "value": "secret"}
+                    ],
+                    "initialCheckpoints": {},
+                },
+                {
+                    "kind": "event",
+                    "action": "PushReadDenied",
+                    "client": "unauth",
+                    "disclosedIds": [doc1],
+                },
+            ],
+        )
+
+        # Without --expect-failure, TLC invariant violation must fail with exit code 1.
+        proc_unexp = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPT_PATH),
+                "--spec-dir",
+                str(SPEC_DIR),
+                "--tla-jar",
+                str(self.tla_jar),
+                str(tampered_path),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_unexp.returncode, 1, proc_unexp.stderr)
+        self.assertIn("FAIL:", proc_unexp.stderr)
+
+        # With a mismatched --expect-failure invariant, validator must fail with exit code 1.
+        proc_mismatch = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPT_PATH),
+                "--spec-dir",
+                str(SPEC_DIR),
+                "--tla-jar",
+                str(self.tla_jar),
+                "--expect-failure",
+                "NoPartialBatchWrite",
+                str(tampered_path),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_mismatch.returncode, 1, proc_mismatch.stderr)
+        self.assertIn("FAIL:", proc_mismatch.stderr)
 
 
 if __name__ == "__main__":

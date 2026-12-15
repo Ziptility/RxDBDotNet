@@ -104,18 +104,35 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         AuthorizationHelper? authorizationHelper,
         CancellationToken cancellationToken)
     {
+        List<TDocument>? savedCreates = null;
+        List<TDocument>? savedUpdates = null;
         var pushActionInvoked = false;
+
+        void RecordSavedBatch(List<TDocument> creates, List<TDocument> updates)
+        {
+            savedCreates = creates;
+            savedUpdates = updates;
+        }
+
+        Task<List<TDocument>> RunWorkflowAsync(CancellationToken ct)
+        {
+            savedCreates = null;
+            savedUpdates = null;
+            return ExecutePushWorkflowAsync(
+                documents,
+                documentService,
+                currentUser,
+                securityOptions,
+                authorizationHelper,
+                RecordSavedBatch,
+                ct);
+        }
+
         var conflicts = await documentService.ExecutePushAsync(
                 ct =>
                 {
                     pushActionInvoked = true;
-                    return ExecutePushWorkflowAsync(
-                        documents,
-                        documentService,
-                        currentUser,
-                        securityOptions,
-                        authorizationHelper,
-                        ct);
+                    return RunWorkflowAsync(ct);
                 },
                 cancellationToken)
             .ConfigureAwait(false);
@@ -124,14 +141,13 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         {
             // Loose mocking frameworks (for example Moq with CallBase = false) stub default interface
             // methods to return null without invoking pushAction. Fall back directly to preserve compatibility.
-            return await ExecutePushWorkflowAsync(
-                    documents,
-                    documentService,
-                    currentUser,
-                    securityOptions,
-                    authorizationHelper,
-                    cancellationToken)
+            conflicts = await RunWorkflowAsync(cancellationToken)
                 .ConfigureAwait(false);
+        }
+
+        if (savedCreates is not null)
+        {
+            EmitPushCommitted(currentUser, savedCreates, savedUpdates!);
         }
 
         return conflicts!;
@@ -143,6 +159,7 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         ClaimsPrincipal? currentUser,
         DocumentSecurityOptions<TDocument>? securityOptions,
         AuthorizationHelper? authorizationHelper,
+        Action<List<TDocument>, List<TDocument>> onBatchSaved,
         CancellationToken cancellationToken)
     {
         // Step 1: Categorize documents and detect conflicts
@@ -156,7 +173,7 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         if (conflicts.Count == 0)
         {
             var applyConflicts = await ApplyChangesAsync(creates, updates, documentService, authorizationHelper,
-                    currentUser, securityOptions, cancellationToken)
+                    currentUser, securityOptions, onBatchSaved, cancellationToken)
                 .ConfigureAwait(false);
 
             conflicts.AddRange(applyConflicts);
@@ -333,6 +350,7 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
     /// <param name="authorizationHelper">The service used for authorization checks.</param>
     /// <param name="currentUser">Provides access to the current user.</param>
     /// <param name="securityOptions">A collection of authorization requirements to be checked.</param>
+    /// <param name="onBatchSaved">Callback invoked after changes are saved to record the saved creates and updates.</param>
     /// <param name="cancellationToken">A cancellation token that can be used to cancel the work.</param>
     /// <returns>A list of documents that are considered conflicting if an error occurs during the process.</returns>
     private static async Task<List<TDocument>> ApplyChangesAsync(
@@ -342,6 +360,7 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         AuthorizationHelper? authorizationHelper,
         ClaimsPrincipal? currentUser,
         DocumentSecurityOptions<TDocument>? securityOptions,
+        Action<List<TDocument>, List<TDocument>> onBatchSaved,
         CancellationToken cancellationToken)
     {
         if (creates.Count == 0 && updates.Count == 0)
@@ -379,7 +398,7 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         await documentService.SaveChangesAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        EmitPushCommitted(currentUser, creates, updates);
+        onBatchSaved(creates, updates);
 
         // If we reach here, all changes were applied successfully
         return [];

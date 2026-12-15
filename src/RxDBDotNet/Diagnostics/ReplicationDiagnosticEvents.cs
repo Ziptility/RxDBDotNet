@@ -287,7 +287,8 @@ public sealed class ReplicationPushAppliedEvent
 }
 
 /// <summary>
-/// Diagnostic payload emitted after <c>SaveChangesAsync</c> succeeds for a push batch.
+/// Diagnostic payload emitted after <c>IDocumentService&lt;TDocument&gt;.ExecutePushAsync</c>
+/// (or its fallback) completes without throwing for a push batch that saved changes.
 /// </summary>
 public sealed class ReplicationPushCommittedEvent
 {

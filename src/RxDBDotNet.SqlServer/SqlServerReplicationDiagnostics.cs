@@ -49,19 +49,20 @@ public static class SqlServerReplicationDiagnostics
         Func<Guid, byte[]> getRowVersion)
         where TDocument : IReplicatedDocument
     {
-        var snapshots = new List<SqlServerCommittedDocumentSnapshot>(documents.Count);
-        foreach (var document in documents)
+        var snapshots = new SqlServerCommittedDocumentSnapshot[documents.Count];
+        for (var i = 0; i < documents.Count; i++)
         {
-            snapshots.Add(new SqlServerCommittedDocumentSnapshot(
+            var document = documents[i];
+            snapshots[i] = new SqlServerCommittedDocumentSnapshot(
                 document.Id,
                 document.UpdatedAt,
                 document.IsDeleted,
-                document.Topics,
+                document.Topics is null ? null : Array.AsReadOnly(document.Topics.ToArray()),
                 Convert.ToHexString(getRowVersion(document.Id)),
-                document));
+                document);
         }
 
-        return snapshots;
+        return Array.AsReadOnly(snapshots);
     }
 }
 

@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Threading;
 using RxDBDotNet.Documents;
@@ -47,7 +48,10 @@ public static class ReplicationDiagnostics
     public const string PushApplied = "RxDBDotNet.Replication.Push.Applied";
 
     /// <summary>
-    /// Event emitted after <c>IDocumentService&lt;TDocument&gt;.SaveChangesAsync</c> succeeds.
+    /// Event emitted after <c>IDocumentService&lt;TDocument&gt;.ExecutePushAsync</c> (or its fallback)
+    /// completes without throwing after saving creates or updates. For SQL Server post-commit
+    /// <c>SYSDATETIMEOFFSET()</c> timestamps and <c>rowversion</c> values emitted before subscription
+    /// publication, observe <c>SqlServerReplicationDiagnostics.PushCommitted</c>.
     /// Payload type: <see cref="ReplicationPushCommittedEvent"/>.
     /// </summary>
     public const string PushCommitted = "RxDBDotNet.Replication.Push.Committed";
@@ -108,7 +112,7 @@ public static class ReplicationDiagnostics
             document.Id,
             document.UpdatedAt,
             document.IsDeleted,
-            document.Topics is null ? [] : [.. document.Topics],
+            document.Topics is null ? ReadOnlyCollection<string>.Empty : Array.AsReadOnly(document.Topics.ToArray()),
             document);
     }
 
@@ -116,13 +120,13 @@ public static class ReplicationDiagnostics
         IReadOnlyList<TDocument> documents)
         where TDocument : IReplicatedDocument
     {
-        var snapshots = new List<ReplicationDocumentSnapshot>(documents.Count);
-        foreach (var document in documents)
+        var snapshots = new ReplicationDocumentSnapshot[documents.Count];
+        for (var i = 0; i < documents.Count; i++)
         {
-            snapshots.Add(CreateDocumentSnapshot(document));
+            snapshots[i] = CreateDocumentSnapshot(documents[i]);
         }
 
-        return snapshots;
+        return Array.AsReadOnly(snapshots);
     }
 
     internal static IReadOnlyList<ReplicationPushRowSnapshot> CreatePushRowSnapshots<TDocument>(
@@ -143,6 +147,6 @@ public static class ReplicationDiagnostics
                 CreateDocumentSnapshot(row.NewDocumentState)));
         }
 
-        return snapshots;
+        return snapshots.AsReadOnly();
     }
 }

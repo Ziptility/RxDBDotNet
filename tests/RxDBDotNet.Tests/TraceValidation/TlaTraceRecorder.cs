@@ -38,6 +38,36 @@ internal sealed record TlaTraceCheckpointSeed(
     Guid LastDocumentId,
     DateTimeOffset UpdatedAt);
 
+internal static class DiagnosticListenerTestGate
+{
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+
+    public static IDisposable Enter()
+    {
+        Gate.Wait();
+        return new ReleaseHandle();
+    }
+
+    public static async Task<IDisposable> EnterAsync(CancellationToken cancellationToken = default)
+    {
+        await Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return new ReleaseHandle();
+    }
+
+    private sealed class ReleaseHandle : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+            {
+                Gate.Release();
+            }
+        }
+    }
+}
+
 internal sealed class TlaTraceRecorder : IDisposable
 {
     private readonly object _sync = new();
@@ -47,14 +77,19 @@ internal sealed class TlaTraceRecorder : IDisposable
     private readonly Func<ClaimsPrincipal?, string> _resolveClientName;
     private readonly Func<IReplicatedDocument, string> _resolveDocumentValue;
     private readonly Func<Guid, bool>? _documentIdFilter;
+    private readonly Action? _onPushCommitRecorded;
     private readonly Dictionary<string, TlaTraceClientProfile> _clients;
     private readonly List<TlaTraceDocumentSeed> _initialDocuments = [];
     private readonly Dictionary<string, TlaTraceCheckpointSeed?> _initialCheckpoints = new(StringComparer.Ordinal);
     private readonly List<Dictionary<string, object?>> _events = [];
     private readonly Dictionary<Guid, string> _pushClientsById = [];
+    private readonly Dictionary<Guid, List<Guid>> _observedReadsByPushId = [];
+    private readonly Dictionary<Guid, List<Guid>> _observedStagedWritesByPushId = [];
     private readonly HashSet<Guid> _sqlServerRolledBackPushes = [];
     private readonly List<IDisposable> _subscriptions = [];
+    private readonly IDisposable _diagnosticGate;
     private readonly IDisposable _allListenersSubscription;
+    private int _disposed;
 
     public int ObservedPullEvents { get; private set; }
     public int ObservedPushAuthFailedEvents { get; private set; }
@@ -73,7 +108,8 @@ internal sealed class TlaTraceRecorder : IDisposable
         Func<ClaimsPrincipal?, string> resolveClientName,
         Func<IReplicatedDocument, string> resolveDocumentValue,
         bool useSqlServerCommitTimestamps = false,
-        Func<Guid, bool>? documentIdFilter = null)
+        Func<Guid, bool>? documentIdFilter = null,
+        Action? onPushCommitRecorded = null)
     {
         _scenario = scenario;
         _documentTypeFilter = documentTypeFilter;
@@ -82,8 +118,59 @@ internal sealed class TlaTraceRecorder : IDisposable
         _resolveDocumentValue = resolveDocumentValue;
         _useSqlServerCommitTimestamps = useSqlServerCommitTimestamps;
         _documentIdFilter = documentIdFilter;
+        _onPushCommitRecorded = onPushCommitRecorded;
 
-        _allListenersSubscription = DiagnosticListener.AllListeners.Subscribe(new AllListenersObserver(this));
+        _diagnosticGate = DiagnosticListenerTestGate.Enter();
+        try
+        {
+            _allListenersSubscription = DiagnosticListener.AllListeners.Subscribe(new AllListenersObserver(this));
+        }
+        catch
+        {
+            _diagnosticGate.Dispose();
+            throw;
+        }
+    }
+
+    public void RecordServiceDocumentRead(Guid? pushId, Guid documentId)
+    {
+        if (!pushId.HasValue || (_documentIdFilter is not null && !_documentIdFilter(documentId)))
+        {
+            return;
+        }
+
+        lock (_sync)
+        {
+            if (!_observedReadsByPushId.TryGetValue(pushId.Value, out var reads))
+            {
+                reads = [];
+                _observedReadsByPushId[pushId.Value] = reads;
+            }
+
+            if (!reads.Contains(documentId))
+            {
+                reads.Add(documentId);
+            }
+        }
+    }
+
+    public void RecordServiceStagedWrite(Guid? pushId, Guid documentId)
+    {
+        if (!pushId.HasValue || (_documentIdFilter is not null && !_documentIdFilter(documentId)))
+        {
+            return;
+        }
+
+        lock (_sync)
+        {
+            if (!_observedStagedWritesByPushId.TryGetValue(pushId.Value, out var writes))
+            {
+                writes = [];
+                _observedStagedWritesByPushId[pushId.Value] = writes;
+            }
+
+            writes.Add(documentId);
+        }
     }
 
     public void AddInitialDocument(TlaTraceDocumentSeed seed)
@@ -214,15 +301,27 @@ internal sealed class TlaTraceRecorder : IDisposable
 
     public void Dispose()
     {
-        _allListenersSubscription.Dispose();
-        lock (_sync)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
-            foreach (var sub in _subscriptions)
-            {
-                sub.Dispose();
-            }
+            return;
+        }
 
-            _subscriptions.Clear();
+        try
+        {
+            _allListenersSubscription.Dispose();
+            lock (_sync)
+            {
+                foreach (var sub in _subscriptions)
+                {
+                    sub.Dispose();
+                }
+
+                _subscriptions.Clear();
+            }
+        }
+        finally
+        {
+            _diagnosticGate.Dispose();
         }
     }
 
@@ -243,6 +342,7 @@ internal sealed class TlaTraceRecorder : IDisposable
 
     private void OnEvent(KeyValuePair<string, object?> pair)
     {
+        var notifyPushCommitRecorded = false;
         lock (_sync)
         {
             switch (pair.Value)
@@ -260,7 +360,7 @@ internal sealed class TlaTraceRecorder : IDisposable
                     HandlePushApplied(appliedEvent);
                     break;
                 case ReplicationPushCommittedEvent committedEvent:
-                    HandlePushCommitted(committedEvent);
+                    notifyPushCommitRecorded = HandlePushCommitted(committedEvent);
                     break;
                 case ReplicationPushConcurrencyConflictEvent conflictEvent:
                     HandlePushConcurrencyConflict(conflictEvent);
@@ -269,12 +369,17 @@ internal sealed class TlaTraceRecorder : IDisposable
                     HandleSubscriptionDelivered(subEvent);
                     break;
                 case SqlServerPushCommittedEvent sqlCommittedEvent:
-                    HandleSqlServerPushCommitted(sqlCommittedEvent);
+                    notifyPushCommitRecorded = HandleSqlServerPushCommitted(sqlCommittedEvent);
                     break;
                 case SqlServerPushRolledBackEvent sqlRolledBackEvent:
                     HandleSqlServerPushRolledBack(sqlRolledBackEvent);
                     break;
             }
+        }
+
+        if (notifyPushCommitRecorded)
+        {
+            _onPushCommitRecorded?.Invoke();
         }
     }
 
@@ -348,22 +453,38 @@ internal sealed class TlaTraceRecorder : IDisposable
 
         if (ev.Operation == Operation.Read)
         {
+            var disclosedIds = ev.PushId.HasValue && _observedReadsByPushId.Remove(ev.PushId.Value, out var observedReads)
+                ? observedReads.Select(id => id.ToString("D")).ToArray()
+                : Array.Empty<string>();
+            if (ev.PushId.HasValue)
+            {
+                _observedStagedWritesByPushId.Remove(ev.PushId.Value);
+            }
+
             _events.Add(new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["kind"] = "event",
                 ["action"] = "PushReadDenied",
                 ["client"] = client,
-                ["disclosedIds"] = Array.Empty<string>(),
+                ["disclosedIds"] = disclosedIds,
             });
         }
         else
         {
+            var stagedWrites = ev.PushId.HasValue && _observedStagedWritesByPushId.Remove(ev.PushId.Value, out var observedWrites)
+                ? observedWrites.Select(id => id.ToString("D")).ToArray()
+                : Array.Empty<string>();
+            if (ev.PushId.HasValue)
+            {
+                _observedReadsByPushId.Remove(ev.PushId.Value);
+            }
+
             _events.Add(new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["kind"] = "event",
                 ["action"] = "PushWriteDenied",
                 ["client"] = client,
-                ["stagedWrites"] = Array.Empty<string>(),
+                ["stagedWrites"] = stagedWrites,
             });
         }
     }
@@ -405,6 +526,12 @@ internal sealed class TlaTraceRecorder : IDisposable
             };
         }).ToArray();
 
+        if (ev.Conflicts.Count > 0 && ev.PushId.HasValue)
+        {
+            _observedReadsByPushId.Remove(ev.PushId.Value);
+            _observedStagedWritesByPushId.Remove(ev.PushId.Value);
+        }
+
         _events.Add(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["kind"] = "event",
@@ -442,17 +569,23 @@ internal sealed class TlaTraceRecorder : IDisposable
         });
     }
 
-    private void HandlePushCommitted(ReplicationPushCommittedEvent ev)
+    private bool HandlePushCommitted(ReplicationPushCommittedEvent ev)
     {
         if (!string.Equals(ev.DocumentType, _documentTypeFilter, StringComparison.Ordinal))
         {
-            return;
+            return false;
         }
 
         var allDocs = ev.Creates.Concat(ev.Updates).ToArray();
         if (!MatchesDocumentFilter(allDocs.Select(d => d.Id)))
         {
-            return;
+            return false;
+        }
+
+        if (ev.PushId.HasValue)
+        {
+            _observedReadsByPushId.Remove(ev.PushId.Value);
+            _observedStagedWritesByPushId.Remove(ev.PushId.Value);
         }
 
         ObservedPushCommittedEvents++;
@@ -462,7 +595,7 @@ internal sealed class TlaTraceRecorder : IDisposable
         // authoritative post-commit SYSDATETIMEOFFSET() timestamp and RowVersion.
         if (_useSqlServerCommitTimestamps)
         {
-            return;
+            return false;
         }
 
         var commitTs = allDocs.Max(d => d.UpdatedAt);
@@ -474,18 +607,19 @@ internal sealed class TlaTraceRecorder : IDisposable
             ["outcome"] = "Committed",
             ["commitTs"] = FormatTimestamp(commitTs),
         });
+        return true;
     }
 
-    private void HandleSqlServerPushCommitted(SqlServerPushCommittedEvent ev)
+    private bool HandleSqlServerPushCommitted(SqlServerPushCommittedEvent ev)
     {
         if (!string.Equals(ev.DocumentType, _documentTypeFilter, StringComparison.Ordinal))
         {
-            return;
+            return false;
         }
 
         if (!MatchesDocumentFilter(ev.Documents.Select(d => d.Id)))
         {
-            return;
+            return false;
         }
 
         foreach (var doc in ev.Documents)
@@ -499,7 +633,7 @@ internal sealed class TlaTraceRecorder : IDisposable
         ObservedSqlServerCommittedEvents++;
         if (!_useSqlServerCommitTimestamps || ev.Documents.Count == 0)
         {
-            return;
+            return false;
         }
 
         var client = ResolvePushClient(ev.PushId, principal: null);
@@ -513,6 +647,7 @@ internal sealed class TlaTraceRecorder : IDisposable
             ["outcome"] = "Committed",
             ["commitTs"] = FormatTimestamp(commitTs),
         });
+        return true;
     }
 
     private void HandleSqlServerPushRolledBack(SqlServerPushRolledBackEvent ev)
@@ -550,6 +685,12 @@ internal sealed class TlaTraceRecorder : IDisposable
 
         ObservedPushConcurrencyConflictEvents++;
         var client = ResolvePushClient(ev.PushId, ev.Principal);
+        if (ev.PushId.HasValue)
+        {
+            _observedReadsByPushId.Remove(ev.PushId.Value);
+            _observedStagedWritesByPushId.Remove(ev.PushId.Value);
+        }
+
         if (_useSqlServerCommitTimestamps && ev.PushId.HasValue)
         {
             _sqlServerRolledBackPushes.Should().Contain(
@@ -803,30 +944,34 @@ internal static class TlaTraceValidatorRunner
 
     private static string? TryResolveCachedTlaJar()
     {
-        var explicitCache = Environment.GetEnvironmentVariable("TLA2TOOLS_CACHE");
-        if (!string.IsNullOrWhiteSpace(explicitCache) && File.Exists(explicitCache))
+        return ResolveCachedTlaJarPath(
+            Environment.GetEnvironmentVariable("TLA2TOOLS_CACHE"),
+            Environment.GetEnvironmentVariable("XDG_CACHE_HOME"),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            File.Exists);
+    }
+
+    internal static string? ResolveCachedTlaJarPath(
+        string? explicitCache,
+        string? xdgCache,
+        string? userProfile,
+        Func<string, bool> fileExists)
+    {
+        if (!string.IsNullOrEmpty(explicitCache))
         {
-            return explicitCache;
+            return fileExists(explicitCache) ? explicitCache : null;
         }
 
-        var xdgCache = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
-        if (!string.IsNullOrWhiteSpace(xdgCache))
+        if (!string.IsNullOrEmpty(xdgCache))
         {
             var xdgJar = Path.Combine(xdgCache, "rxdbdotnet", "tla2tools-v1.7.4.jar");
-            if (File.Exists(xdgJar))
-            {
-                return xdgJar;
-            }
+            return fileExists(xdgJar) ? xdgJar : null;
         }
 
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (!string.IsNullOrWhiteSpace(home))
+        if (!string.IsNullOrEmpty(userProfile))
         {
-            var homeJar = Path.Combine(home, ".cache", "rxdbdotnet", "tla2tools-v1.7.4.jar");
-            if (File.Exists(homeJar))
-            {
-                return homeJar;
-            }
+            var homeJar = Path.Combine(userProfile, ".cache", "rxdbdotnet", "tla2tools-v1.7.4.jar");
+            return fileExists(homeJar) ? homeJar : null;
         }
 
         return null;

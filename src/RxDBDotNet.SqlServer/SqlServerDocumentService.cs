@@ -472,6 +472,13 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         }
 
         await SafeRollbackAsync(transaction).ConfigureAwait(false);
+
+        if (exception is DocumentConcurrencyException documentConcurrencyException)
+        {
+            EmitPushRolledBack(
+                documentConcurrencyException.ConflictingDocumentIds,
+                documentConcurrencyException.GetType().Name);
+        }
     }
 
     private async Task<DocumentConcurrencyException> HandleConcurrencyExceptionAsync(
@@ -656,6 +663,12 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
         IReadOnlyList<Guid> conflictingIds,
         Exception innerException)
     {
+        EmitPushRolledBack(conflictingIds, innerException.GetType().Name);
+        return new DocumentConcurrencyException(message, conflictingIds, innerException);
+    }
+
+    private static void EmitPushRolledBack(IReadOnlyCollection<Guid> conflictingIds, string failureType)
+    {
         if (SqlServerReplicationDiagnostics.IsEnabled(SqlServerReplicationDiagnostics.PushRolledBack))
         {
             SqlServerReplicationDiagnostics.Write(
@@ -663,11 +676,9 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
                 new SqlServerPushRolledBackEvent(
                     typeof(TDocument).Name,
                     ReplicationDiagnostics.CurrentPushId,
-                    [.. conflictingIds],
-                    innerException.GetType().Name));
+                    Array.AsReadOnly(conflictingIds.ToArray()),
+                    failureType));
         }
-
-        return new DocumentConcurrencyException(message, conflictingIds, innerException);
     }
 
     private static List<Guid> ExtractConflictingDocumentIds(DbUpdateException exception)

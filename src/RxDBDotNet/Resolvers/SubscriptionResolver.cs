@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Runtime.CompilerServices;
 using System.Security.Claims;
 using System.Threading;
@@ -79,7 +80,7 @@ public class SubscriptionResolver<TDocument> where TDocument : IReplicatedDocume
                             new ReplicationSubscriptionDeliveredEvent(
                                 typeof(TDocument).Name,
                                 currentUser,
-                                topicSet is null ? [] : [.. topicSet],
+                                topicSet is null ? ReadOnlyCollection<string>.Empty : Array.AsReadOnly<string>([.. topicSet]),
                                 ReplicationDiagnostics.CreateDocumentSnapshots(filtered.Documents),
                                 filtered.Checkpoint));
                     }

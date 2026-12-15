@@ -126,35 +126,204 @@ public sealed class TlaTraceValidationTests
         await using var provider = BuildTraceProvider(store, configureSecurity: null);
         var executor = await provider.GetRequestExecutorAsync();
 
-        ReplicationDiagnostics.CurrentPushId.Should().BeNull();
+        using (await DiagnosticListenerTestGate.EnterAsync())
+        {
+            ReplicationDiagnostics.CurrentPushId.Should().BeNull();
 
-        var docId = Guid.NewGuid();
-        var request = QueryRequestBuilder.New()
-            .SetQuery(PushTraceDocMutation)
-            .AddVariableValue("input", new Dictionary<string, object?>(StringComparer.Ordinal)
-            {
-                ["traceProtocolDocumentPushRow"] = new object?[]
+            var docId = Guid.NewGuid();
+            var request = QueryRequestBuilder.New()
+                .SetQuery(PushTraceDocMutation)
+                .AddVariableValue("input", new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
+                    ["traceProtocolDocumentPushRow"] = new object?[]
+                    {
+                        new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["assumedMasterState"] = null,
+                            ["newDocumentState"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                            {
+                                ["id"] = docId,
+                                ["label"] = "no-trace",
+                                ["updatedAt"] = DateTimeOffset.UtcNow,
+                                ["isDeleted"] = false,
+                                ["topics"] = TopicT1,
+                            },
+                        },
+                    },
+                })
+                .Create();
+
+            var result = await executor.ExecuteAsync(request);
+            using var json = JsonDocument.Parse(result.ToJson());
+            json.RootElement.TryGetProperty("errors", out _).Should().BeFalse(json.RootElement.GetRawText());
+            store.ObservedPushIds.Should().HaveCountGreaterThanOrEqualTo(3);
+            store.ObservedPushIds.Should().OnlyContain(id => id == null);
+            ReplicationDiagnostics.CurrentPushId.Should().BeNull();
+        }
+
+        store.ClearObservedPushIds();
+        var clients = new Dictionary<string, TlaTraceClientProfile>(StringComparer.Ordinal)
+        {
+            ["writer"] = new(["Read", "Create", "Update", "Delete"]),
+        };
+        using var recorder = new TlaTraceRecorder(
+            "enabled-current-push-id",
+            nameof(TraceProtocolDocument),
+            clients,
+            _ => "writer",
+            doc => ((TraceProtocolDocument)doc).Label);
+
+        var enabledDocId = Guid.NewGuid();
+        var enabledResult = await ExecutePushAsync(
+            executor,
+            CreatePrincipal("writer", "Read", "Create", "Update", "Delete"),
+            [
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["assumedMasterState"] = null,
+                    ["newDocumentState"] = ToDocInput(enabledDocId, "with-trace", DateTimeOffset.UtcNow, false, ["t1"]),
+                },
+            ]);
+        GetPushConflicts(enabledResult).Should().BeEmpty();
+        store.ObservedPushIds.Should().HaveCountGreaterThanOrEqualTo(3);
+        store.ObservedPushIds.Should().OnlyContain(id => id.HasValue);
+        store.ObservedPushIds.Select(id => id!.Value).Distinct().Should().ContainSingle();
+        ReplicationDiagnostics.CurrentPushId.Should().BeNull();
+    }
+
+    [Fact]
+    public void TryResolveCachedTlaJar_ShouldFollowStrictEnvPrecedenceWithoutFallthrough()
+    {
+        var existing = new HashSet<string>(StringComparer.Ordinal)
+        {
+            IOPath.Combine("/xdg-root", "rxdbdotnet", "tla2tools-v1.7.4.jar"),
+            IOPath.Combine("/home-root", ".cache", "rxdbdotnet", "tla2tools-v1.7.4.jar"),
+        };
+
+        TlaTraceValidatorRunner.ResolveCachedTlaJarPath(
+                "/missing/explicit.jar",
+                "/xdg-root",
+                "/home-root",
+                existing.Contains)
+            .Should().BeNull();
+
+        TlaTraceValidatorRunner.ResolveCachedTlaJarPath(
+                null,
+                "/missing-xdg",
+                "/home-root",
+                existing.Contains)
+            .Should().BeNull();
+
+        TlaTraceValidatorRunner.ResolveCachedTlaJarPath(
+                string.Empty,
+                "/xdg-root",
+                "/home-root",
+                existing.Contains)
+            .Should().Be(IOPath.Combine("/xdg-root", "rxdbdotnet", "tla2tools-v1.7.4.jar"));
+
+        TlaTraceValidatorRunner.ResolveCachedTlaJarPath(
+                null,
+                null,
+                "/home-root",
+                existing.Contains)
+            .Should().Be(IOPath.Combine("/home-root", ".cache", "rxdbdotnet", "tla2tools-v1.7.4.jar"));
+    }
+
+    [Fact]
+    public async Task DiagnosticSnapshots_ShouldReturnReadOnlyCollectionsAndDefensiveTopicsCopies()
+    {
+        var t0 = new DateTimeOffset(2026, 4, 15, 18, 0, 0, TimeSpan.Zero);
+        var mutableTopics = new List<string> { "t1" };
+        var doc1 = new TraceProtocolDocument
+        {
+            Id = Guid.Parse("00000000-0000-0000-0000-000000000010"),
+            Label = "snap-1",
+            UpdatedAt = t0,
+            IsDeleted = false,
+            Topics = mutableTopics,
+        };
+        var store = new TraceDocumentStore(doc1);
+        await using var provider = BuildTraceProvider(store, configureSecurity: null);
+        var executor = await provider.GetRequestExecutorAsync();
+
+        var sync = new object();
+        ReplicationPullCompletedEvent? pullEvent = null;
+        ReplicationPushCategorizedEvent? categorizedEvent = null;
+        ReplicationPushCommittedEvent? committedEvent = null;
+
+        using var gate = await DiagnosticListenerTestGate.EnterAsync();
+        var subscriptions = new List<IDisposable>();
+        using var allSub = System.Diagnostics.DiagnosticListener.AllListeners.Subscribe(
+            new InlineObserver<System.Diagnostics.DiagnosticListener>(listener =>
+            {
+                if (string.Equals(listener.Name, ReplicationDiagnostics.ListenerName, StringComparison.Ordinal))
+                {
+                    subscriptions.Add(listener.Subscribe(
+                        new InlineObserver<KeyValuePair<string, object?>>(pair =>
+                        {
+                            lock (sync)
+                            {
+                                switch (pair.Value)
+                                {
+                                    case ReplicationPullCompletedEvent p
+                                        when string.Equals(p.DocumentType, nameof(TraceProtocolDocument), StringComparison.Ordinal):
+                                        pullEvent = p;
+                                        break;
+                                    case ReplicationPushCategorizedEvent c
+                                        when string.Equals(c.DocumentType, nameof(TraceProtocolDocument), StringComparison.Ordinal):
+                                        categorizedEvent = c;
+                                        break;
+                                    case ReplicationPushCommittedEvent cm
+                                        when string.Equals(cm.DocumentType, nameof(TraceProtocolDocument), StringComparison.Ordinal):
+                                        committedEvent = cm;
+                                        break;
+                                }
+                            }
+                        })));
+                }
+            }));
+
+        try
+        {
+            var pullRequest = QueryRequestBuilder.New()
+                .SetQuery(PullTraceDocQuery)
+                .AddVariableValue("checkpoint", null)
+                .AddVariableValue("limit", 10)
+                .Create();
+            await executor.ExecuteAsync(pullRequest);
+
+            var pushId = Guid.NewGuid();
+            await ExecutePushAsync(
+                executor,
+                CreatePrincipal("writer", "Read", "Create", "Update", "Delete"),
+                [
                     new Dictionary<string, object?>(StringComparer.Ordinal)
                     {
                         ["assumedMasterState"] = null,
-                        ["newDocumentState"] = new Dictionary<string, object?>(StringComparer.Ordinal)
-                        {
-                            ["id"] = docId,
-                            ["label"] = "no-trace",
-                            ["updatedAt"] = DateTimeOffset.UtcNow,
-                            ["isDeleted"] = false,
-                            ["topics"] = TopicT1,
-                        },
+                        ["newDocumentState"] = ToDocInput(pushId, "snap-2", t0, false, ["t1"]),
                     },
-                },
-            })
-            .Create();
+                ]);
 
-        var result = await executor.ExecuteAsync(request);
-        using var json = JsonDocument.Parse(result.ToJson());
-        json.RootElement.TryGetProperty("errors", out _).Should().BeFalse(json.RootElement.GetRawText());
-        ReplicationDiagnostics.CurrentPushId.Should().BeNull();
+            pullEvent.Should().NotBeNull();
+            ((IList<ReplicationDocumentSnapshot>)pullEvent!.Documents).IsReadOnly.Should().BeTrue();
+            ((IList<string>)pullEvent.Documents[0].Topics).IsReadOnly.Should().BeTrue();
+            pullEvent.Documents[0].Document.Topics!.Add("mutated");
+            pullEvent.Documents[0].Topics.Should().Equal("t1");
+
+            categorizedEvent.Should().NotBeNull();
+            ((IList<ReplicationPushRowSnapshot>)categorizedEvent!.Rows).IsReadOnly.Should().BeTrue();
+            ((IList<ReplicationDocumentSnapshot>)categorizedEvent.Creates).IsReadOnly.Should().BeTrue();
+
+            committedEvent.Should().NotBeNull();
+            ((IList<ReplicationDocumentSnapshot>)committedEvent!.Creates).IsReadOnly.Should().BeTrue();
+        }
+        finally
+        {
+            foreach (var sub in subscriptions)
+            {
+                sub.Dispose();
+            }
+        }
     }
 
     [Fact]
@@ -318,6 +487,9 @@ public sealed class TlaTraceValidationTests
             principal => principal?.FindFirst("client")?.Value ?? "unauth",
             doc => ((TraceProtocolDocument)doc).Label);
 
+        store.OnDocumentRead = recorder.RecordServiceDocumentRead;
+        store.OnStagedWrite = recorder.RecordServiceStagedWrite;
+
         recorder.AddInitialDocument(new TlaTraceDocumentSeed(doc1.Id, doc1.UpdatedAt, doc1.IsDeleted, ["t1"], doc1.Label));
 
         // 1. Unauthenticated / no-Read caller attempts conflict-triggering push -> denied before categorize.
@@ -333,6 +505,7 @@ public sealed class TlaTraceValidationTests
                 },
             ]);
         AssertPushErrorType(unauthResult, "UnauthorizedAccessError");
+        store.ReadCallCount.Should().Be(0, "read-denied push must not query stored documents");
 
         // 2. Creator (Read + Create, NO Delete) pushes mixed batch [null, Create(doc3), SoftDelete(doc1)].
         // Including a null push row also verifies null-row skipping in CreatePushRowSnapshots.
@@ -423,7 +596,8 @@ public sealed class TlaTraceValidationTests
             nameof(TraceProtocolDocument),
             clients,
             principal => principal?.FindFirst("client")?.Value ?? "writerA",
-            doc => ((TraceProtocolDocument)doc).Label);
+            doc => ((TraceProtocolDocument)doc).Label,
+            onPushCommitRecorded: store.NotifyFirstWriterCommitRecorded);
 
         recorder.AddInitialDocument(new TlaTraceDocumentSeed(doc1.Id, doc1.UpdatedAt, doc1.IsDeleted, ["t1"], doc1.Label));
         recorder.SetInitialCheckpoint("writerA", new TlaTraceCheckpointSeed(doc1.Id, doc1.UpdatedAt));
@@ -790,12 +964,35 @@ public sealed class TlaTraceValidationTests
         }
     }
 
+    private sealed class InlineObserver<T>(Action<T> onNext) : IObserver<T>
+    {
+        public void OnCompleted()
+        {
+        }
+
+        public void OnError(Exception error)
+        {
+        }
+
+        public void OnNext(T value)
+        {
+            onNext(value);
+        }
+    }
+
     private sealed class TraceDocumentStore : IDocumentService<TraceProtocolDocument>
     {
+        private sealed class PushExecutionState
+        {
+            public bool IsFirstWriter { get; set; }
+        }
+
         private readonly object _sync = new();
         private readonly Dictionary<Guid, (TraceProtocolDocument Doc, int Version)> _committed = [];
+        private readonly List<Guid?> _observedPushIds = [];
         private readonly AsyncLocal<Dictionary<Guid, int>?> _observedVersions = new();
         private readonly AsyncLocal<List<TraceProtocolDocument>?> _stagedWrites = new();
+        private readonly AsyncLocal<PushExecutionState?> _pushState = new();
         private Guid? _barrierDocId;
         private int _barrierReadArrivals;
         private int _barrierWriteArrivals;
@@ -805,7 +1002,29 @@ public sealed class TlaTraceValidationTests
         private TaskCompletionSource? _firstWriterCommitted;
         private DateTimeOffset _nextTimestamp = new(2026, 4, 15, 16, 0, 1, TimeSpan.Zero);
 
+        public int ReadCallCount { get; private set; }
         public int MutatingCallCount { get; private set; }
+        public Action<Guid?, Guid>? OnDocumentRead { get; set; }
+        public Action<Guid?, Guid>? OnStagedWrite { get; set; }
+
+        public IReadOnlyList<Guid?> ObservedPushIds
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return [.. _observedPushIds];
+                }
+            }
+        }
+
+        public void ClearObservedPushIds()
+        {
+            lock (_sync)
+            {
+                _observedPushIds.Clear();
+            }
+        }
 
         public TraceDocumentStore(params TraceProtocolDocument[] initialDocuments)
         {
@@ -827,6 +1046,17 @@ public sealed class TlaTraceValidationTests
                 _bothCategorized = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _firstWriterCommitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             }
+        }
+
+        public void NotifyFirstWriterCommitRecorded()
+        {
+            TaskCompletionSource? releaseSecond;
+            lock (_sync)
+            {
+                releaseSecond = _firstWriterCommitted;
+            }
+
+            releaseSecond?.TrySetResult();
         }
 
         public void DisarmBarrier()
@@ -867,10 +1097,14 @@ public sealed class TlaTraceValidationTests
 
         public async Task<TraceProtocolDocument?> GetDocumentByIdAsync(Guid id, CancellationToken cancellationToken)
         {
+            var currentPushId = ReplicationDiagnostics.CurrentPushId;
             TraceProtocolDocument? snapshot;
             Task? readBarrier = null;
             lock (_sync)
             {
+                ReadCallCount++;
+                _observedPushIds.Add(currentPushId);
+
                 if (_committed.TryGetValue(id, out var entry))
                 {
                     snapshot = Clone(entry.Doc);
@@ -896,6 +1130,11 @@ public sealed class TlaTraceValidationTests
                 }
             }
 
+            if (snapshot is not null)
+            {
+                OnDocumentRead?.Invoke(currentPushId, id);
+            }
+
             if (readBarrier is not null)
             {
                 await readBarrier.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
@@ -908,22 +1147,41 @@ public sealed class TlaTraceValidationTests
             Func<CancellationToken, Task<List<TraceProtocolDocument>>> pushAction,
             CancellationToken cancellationToken)
         {
+            var state = new PushExecutionState();
             _observedVersions.Value = [];
             _stagedWrites.Value = [];
+            _pushState.Value = state;
             try
             {
                 return await pushAction(cancellationToken);
+            }
+            catch
+            {
+                if (state.IsFirstWriter)
+                {
+                    NotifyFirstWriterCommitRecorded();
+                }
+
+                throw;
             }
             finally
             {
                 _observedVersions.Value = null;
                 _stagedWrites.Value = null;
+                _pushState.Value = null;
             }
         }
 
         public Task<TraceProtocolDocument> CreateDocumentAsync(TraceProtocolDocument document, CancellationToken cancellationToken)
         {
-            MutatingCallCount++;
+            var currentPushId = ReplicationDiagnostics.CurrentPushId;
+            lock (_sync)
+            {
+                MutatingCallCount++;
+                _observedPushIds.Add(currentPushId);
+            }
+
+            OnStagedWrite?.Invoke(currentPushId, document.Id);
             _stagedWrites.Value?.Add(document);
             return Task.FromResult(document);
         }
@@ -960,6 +1218,10 @@ public sealed class TlaTraceValidationTests
                     if (_firstWriterClaimed == 0)
                     {
                         _firstWriterClaimed = 1;
+                        if (_pushState.Value is not null)
+                        {
+                            _pushState.Value.IsFirstWriter = true;
+                        }
                     }
                     else
                     {
@@ -973,14 +1235,28 @@ public sealed class TlaTraceValidationTests
                 await waitFirstCommit.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
             }
 
-            MutatingCallCount++;
+            var currentPushId = ReplicationDiagnostics.CurrentPushId;
+            lock (_sync)
+            {
+                MutatingCallCount++;
+                _observedPushIds.Add(currentPushId);
+            }
+
+            OnStagedWrite?.Invoke(currentPushId, document.Id);
             _stagedWrites.Value?.Add(document);
             return document;
         }
 
         public Task<TraceProtocolDocument> MarkAsDeletedAsync(TraceProtocolDocument document, CancellationToken cancellationToken)
         {
-            MutatingCallCount++;
+            var currentPushId = ReplicationDiagnostics.CurrentPushId;
+            lock (_sync)
+            {
+                MutatingCallCount++;
+                _observedPushIds.Add(currentPushId);
+            }
+
+            OnStagedWrite?.Invoke(currentPushId, document.Id);
             _stagedWrites.Value?.Add(document);
             return Task.FromResult(document);
         }
@@ -992,12 +1268,14 @@ public sealed class TlaTraceValidationTests
 
         public Task SaveChangesAsync(CancellationToken cancellationToken)
         {
+            var currentPushId = ReplicationDiagnostics.CurrentPushId;
             var observed = _observedVersions.Value ?? [];
             var staged = _stagedWrites.Value ?? [];
-            TaskCompletionSource? releaseSecond = null;
 
             lock (_sync)
             {
+                _observedPushIds.Add(currentPushId);
+
                 var conflictingIds = new List<Guid>();
                 foreach (var doc in staged)
                 {
@@ -1022,11 +1300,8 @@ public sealed class TlaTraceValidationTests
                     var nextVer = _committed.TryGetValue(doc.Id, out var entry) ? entry.Version + 1 : 1;
                     _committed[doc.Id] = (Clone(doc), nextVer);
                 }
-
-                releaseSecond = _firstWriterCommitted;
             }
 
-            releaseSecond?.TrySetResult();
             return Task.CompletedTask;
         }
 

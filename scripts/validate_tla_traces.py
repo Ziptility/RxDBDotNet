@@ -94,9 +94,19 @@ class ParsedTrace:
     events: list[dict[str, object]]
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _require_field(mapping: dict[str, object], key: str, label: str) -> object:
+    if key not in mapping:
+        raise TraceValidationError(f"Missing required field '{label}'")
+    return mapping[key]
+
+
 def _require_non_empty_str(value: object, field_name: str) -> str:
-    if not isinstance(value, str) or not value.strip() or "\x00" in value:
-        raise TraceValidationError(f"Field '{field_name}' must be a non-empty string without NUL bytes")
+    if not isinstance(value, str) or not value.strip() or _has_control_chars(value):
+        raise TraceValidationError(f"Field '{field_name}' must be a non-empty string without ASCII control characters")
     return value
 
 
@@ -175,8 +185,8 @@ def parse_iso8601_to_utc_ticks(raw: object, field_name: str) -> int:
 
 
 def _validate_path_arg(raw_path: str, label: str, *, allow_trailing_slash: bool = False) -> Path:
-    if not raw_path or not raw_path.strip() or "\x00" in raw_path:
-        raise TraceValidationError(f"{label} must be a non-empty path without NUL bytes")
+    if not raw_path or not raw_path.strip() or _has_control_chars(raw_path):
+        raise TraceValidationError(f"{label} must be a non-empty path without ASCII control characters")
     if raw_path != raw_path.strip():
         raise TraceValidationError(f"{label} must not contain leading or trailing whitespace")
     if os.sep != "\\" and "\\" in raw_path:
@@ -184,7 +194,7 @@ def _validate_path_arg(raw_path: str, label: str, *, allow_trailing_slash: bool 
     normalized = raw_path.replace("\\", "/")
     if not allow_trailing_slash and normalized.endswith("/"):
         raise TraceValidationError(f"{label} must not end with a trailing path separator: {raw_path!r}")
-    trimmed = normalized.rstrip("/") if allow_trailing_slash else normalized
+    trimmed = normalized[:-1] if allow_trailing_slash and normalized.endswith("/") else normalized
     parts = trimmed.split("/")
     # Allow a single leading empty segment for absolute POSIX paths ("/a/b"),
     # and reject all interior empty segments ("a//b"), ".", and "..".
@@ -205,13 +215,30 @@ def _assert_regular_non_symlink_file(path: Path, label: str, *, max_bytes: int |
         raise TraceValidationError(f"{label} must be a regular file: {path}")
     if max_bytes is not None and st.st_size > max_bytes:
         raise TraceValidationError(f"{label} exceeds maximum size of {max_bytes} bytes: {path}")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     try:
-        with open(path, "rb") as handle:
-            if max_bytes is None:
-                return handle.read()
-            data = handle.read(max_bytes + 1)
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise TraceValidationError(f"Failed to open {label}: {path}") from exc
+    try:
+        fmeta = os.fstat(fd)
+        if not stat.S_ISREG(fmeta.st_mode):
+            raise TraceValidationError(f"{label} must be a regular file: {path}")
+        if max_bytes is not None and fmeta.st_size > max_bytes:
+            raise TraceValidationError(f"{label} exceeds maximum size of {max_bytes} bytes: {path}")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
+    except TraceValidationError:
+        raise
     except OSError as exc:
         raise TraceValidationError(f"Failed to read {label}: {path}") from exc
+    finally:
+        os.close(fd)
     if max_bytes is not None and len(data) > max_bytes:
         raise TraceValidationError(f"{label} exceeds maximum size of {max_bytes} bytes: {path}")
     return data
@@ -226,6 +253,18 @@ def _assert_non_symlink_dir(path: Path, label: str) -> Path:
         raise TraceValidationError(f"{label} must not be a symlink: {path}")
     if not stat.S_ISDIR(st.st_mode):
         raise TraceValidationError(f"{label} must be a directory: {path}")
+    if hasattr(os, "O_DIRECTORY"):
+        flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(path, flags)
+        except OSError as exc:
+            raise TraceValidationError(f"Failed to open {label}: {path}") from exc
+        try:
+            fmeta = os.fstat(fd)
+            if not stat.S_ISDIR(fmeta.st_mode):
+                raise TraceValidationError(f"{label} must be a directory: {path}")
+        finally:
+            os.close(fd)
     return path
 
 
@@ -267,9 +306,10 @@ def parse_ndjson_trace(trace_path: Path) -> ParsedTrace:
     header = _require_dict(header_obj, "header")
     if header.get("kind") != "header":
         raise TraceValidationError("Line 1 of trace file must have kind='header'")
-    if header.get("schemaVersion") != SCHEMA_VERSION:
+    schema_version = header.get("schemaVersion")
+    if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != SCHEMA_VERSION:
         raise TraceValidationError(
-            f"Unsupported trace schemaVersion {header.get('schemaVersion')!r}; expected {SCHEMA_VERSION}"
+            f"Unsupported trace schemaVersion {schema_version!r}; expected {SCHEMA_VERSION}"
         )
 
     scenario = _require_tla_identifier_str(header.get("scenario"), "header.scenario")
@@ -396,8 +436,8 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
         if cp_obj is None:
             return
         cp = _require_dict(cp_obj, label)
-        last_id = cp.get("lastDocumentId")
-        upd = cp.get("updatedAt")
+        last_id = _require_field(cp, "lastDocumentId", f"{label}.lastDocumentId")
+        upd = _require_field(cp, "updatedAt", f"{label}.updatedAt")
         if last_id is None and upd is None:
             return
         doc_ids_raw.add(_require_non_empty_str(last_id, f"{label}.lastDocumentId"))
@@ -406,15 +446,21 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
     for idx, ev in enumerate(trace.events, start=1):
         action = str(ev["action"])
         if action == "Pull":
-            collect_cp(ev.get("inCp"), f"event[{idx}].inCp")
-            collect_cp(ev.get("outCp"), f"event[{idx}].outCp")
-            for did in _require_list(ev.get("returnedIds", []), f"event[{idx}].returnedIds"):
+            collect_cp(_require_field(ev, "inCp", f"event[{idx}].inCp"), f"event[{idx}].inCp")
+            collect_cp(_require_field(ev, "outCp", f"event[{idx}].outCp"), f"event[{idx}].outCp")
+            for did in _require_list(
+                _require_field(ev, "returnedIds", f"event[{idx}].returnedIds"),
+                f"event[{idx}].returnedIds",
+            ):
                 doc_ids_raw.add(_require_non_empty_str(did, f"event[{idx}].returnedIds[]"))
         elif action == "PushReadDenied":
-            for did in _require_list(ev.get("disclosedIds", []), f"event[{idx}].disclosedIds"):
+            for did in _require_list(
+                _require_field(ev, "disclosedIds", f"event[{idx}].disclosedIds"),
+                f"event[{idx}].disclosedIds",
+            ):
                 doc_ids_raw.add(_require_non_empty_str(did, f"event[{idx}].disclosedIds[]"))
         elif action == "PushCategorize":
-            raw_batch = _require_list(ev.get("batch"), f"event[{idx}].batch")
+            raw_batch = _require_list(_require_field(ev, "batch", f"event[{idx}].batch"), f"event[{idx}].batch")
             if not raw_batch:
                 raise TraceValidationError(f"event[{idx}].batch must not be empty")
             for r_idx, row_obj in enumerate(raw_batch):
@@ -422,7 +468,7 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
                 doc_ids_raw.add(_require_non_empty_str(row.get("docId"), f"event[{idx}].batch[{r_idx}].docId"))
                 values_raw.add(_require_non_empty_str(row.get("newVal"), f"event[{idx}].batch[{r_idx}].newVal"))
                 topics_raw.update(_parse_topics(row.get("topics", []), f"event[{idx}].batch[{r_idx}].topics"))
-                assumed = row.get("assumed")
+                assumed = _require_field(row, "assumed", f"event[{idx}].batch[{r_idx}].assumed")
                 if assumed is not None:
                     a_dict = _require_dict(assumed, f"event[{idx}].batch[{r_idx}].assumed")
                     values_raw.add(_require_non_empty_str(a_dict.get("value"), f"event[{idx}].batch[{r_idx}].assumed.value"))
@@ -432,16 +478,22 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
                         )
                     )
             for key in ("conflictIds", "createIds", "updateIds"):
-                for did in _require_list(ev.get(key, []), f"event[{idx}].{key}"):
+                for did in _require_list(_require_field(ev, key, f"event[{idx}].{key}"), f"event[{idx}].{key}"):
                     doc_ids_raw.add(_require_non_empty_str(did, f"event[{idx}].{key}[]"))
         elif action == "PushApply":
-            raw_staged = _require_list(ev.get("stagedWrites", []), f"event[{idx}].stagedWrites")
+            raw_staged = _require_list(
+                _require_field(ev, "stagedWrites", f"event[{idx}].stagedWrites"),
+                f"event[{idx}].stagedWrites",
+            )
             if not raw_staged:
                 raise TraceValidationError(f"event[{idx}].stagedWrites must not be empty")
             for did in raw_staged:
                 doc_ids_raw.add(_require_non_empty_str(did, f"event[{idx}].stagedWrites[]"))
         elif action == "PushWriteDenied":
-            for did in _require_list(ev.get("stagedWrites", []), f"event[{idx}].stagedWrites"):
+            for did in _require_list(
+                _require_field(ev, "stagedWrites", f"event[{idx}].stagedWrites"),
+                f"event[{idx}].stagedWrites",
+            ):
                 doc_ids_raw.add(_require_non_empty_str(did, f"event[{idx}].stagedWrites[]"))
         elif action == "PushCommit":
             outcome = _require_non_empty_str(ev.get("outcome"), f"event[{idx}].outcome")
@@ -450,16 +502,26 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
             if outcome == "Committed":
                 timestamps_raw.add(parse_iso8601_to_utc_ticks(ev.get("commitTs"), f"event[{idx}].commitTs"))
             else:
-                for did in _require_list(ev.get("returnedConflictIds", []), f"event[{idx}].returnedConflictIds"):
+                for did in _require_list(
+                    _require_field(ev, "returnedConflictIds", f"event[{idx}].returnedConflictIds"),
+                    f"event[{idx}].returnedConflictIds",
+                ):
                     doc_ids_raw.add(_require_non_empty_str(did, f"event[{idx}].returnedConflictIds[]"))
         elif action == "SubscriptionBroadcast":
-            for d_idx, doc_obj in enumerate(_require_list(ev.get("docs", []), f"event[{idx}].docs")):
+            for d_idx, doc_obj in enumerate(
+                _require_list(_require_field(ev, "docs", f"event[{idx}].docs"), f"event[{idx}].docs")
+            ):
                 doc = _require_dict(doc_obj, f"event[{idx}].docs[{d_idx}]")
                 doc_ids_raw.add(_require_non_empty_str(doc.get("id"), f"event[{idx}].docs[{d_idx}].id"))
                 values_raw.add(_require_non_empty_str(doc.get("value"), f"event[{idx}].docs[{d_idx}].value"))
                 topics_raw.update(_parse_topics(doc.get("topics", []), f"event[{idx}].docs[{d_idx}].topics"))
         elif action == "DeliverSubscription":
-            for d_idx, doc_obj in enumerate(_require_list(ev.get("deliveredDocs", []), f"event[{idx}].deliveredDocs")):
+            for d_idx, doc_obj in enumerate(
+                _require_list(
+                    _require_field(ev, "deliveredDocs", f"event[{idx}].deliveredDocs"),
+                    f"event[{idx}].deliveredDocs",
+                )
+            ):
                 doc = _require_dict(doc_obj, f"event[{idx}].deliveredDocs[{d_idx}]")
                 doc_ids_raw.add(_require_non_empty_str(doc.get("id"), f"event[{idx}].deliveredDocs[{d_idx}].id"))
                 topics_raw.update(_parse_topics(doc.get("topics", []), f"event[{idx}].deliveredDocs[{d_idx}].topics"))
@@ -535,8 +597,8 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
         if cp_obj is None:
             return "ZeroCp"
         cp = _require_dict(cp_obj, label)
-        last_id = cp.get("lastDocumentId")
-        upd = cp.get("updatedAt")
+        last_id = _require_field(cp, "lastDocumentId", f"{label}.lastDocumentId")
+        upd = _require_field(cp, "updatedAt", f"{label}.updatedAt")
         if last_id is None and upd is None:
             return "ZeroCp"
         d = doc_id_map[_require_non_empty_str(last_id, f"{label}.lastDocumentId")]
@@ -555,11 +617,14 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
         if action == "Pull":
             c = require_known_client(ev.get("client"), f"event[{idx}].client")
             limit = _require_int(ev.get("limit"), f"event[{idx}].limit", minimum=1)
-            in_cp = format_cp(ev.get("inCp"), f"event[{idx}].inCp")
-            out_cp = format_cp(ev.get("outCp"), f"event[{idx}].outCp")
+            in_cp = format_cp(_require_field(ev, "inCp", f"event[{idx}].inCp"), f"event[{idx}].inCp")
+            out_cp = format_cp(_require_field(ev, "outCp", f"event[{idx}].outCp"), f"event[{idx}].outCp")
             ret_ids = [
                 str(doc_id_map[_require_non_empty_str(did, f"event[{idx}].returnedIds[]")])
-                for did in _require_list(ev.get("returnedIds", []), f"event[{idx}].returnedIds")
+                for did in _require_list(
+                    _require_field(ev, "returnedIds", f"event[{idx}].returnedIds"),
+                    f"event[{idx}].returnedIds",
+                )
             ]
             tla_events.append(
                 f'[action |-> "Pull", client |-> {_tla_str(c)}, limit |-> {limit}, '
@@ -569,7 +634,10 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
             c = require_known_client(ev.get("client"), f"event[{idx}].client")
             disclosed = [
                 str(doc_id_map[_require_non_empty_str(did, f"event[{idx}].disclosedIds[]")])
-                for did in _require_list(ev.get("disclosedIds", []), f"event[{idx}].disclosedIds")
+                for did in _require_list(
+                    _require_field(ev, "disclosedIds", f"event[{idx}].disclosedIds"),
+                    f"event[{idx}].disclosedIds",
+                )
             ]
             tla_events.append(
                 f'[action |-> "PushReadDenied", client |-> {_tla_str(c)}, '
@@ -579,13 +647,15 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
             c = require_known_client(ev.get("client"), f"event[{idx}].client")
             batch_strs: list[str] = []
             client_staged_candidates: list[tuple[int, int, bool]] = []
-            for r_idx, row_obj in enumerate(_require_list(ev.get("batch"), f"event[{idx}].batch")):
+            for r_idx, row_obj in enumerate(
+                _require_list(_require_field(ev, "batch", f"event[{idx}].batch"), f"event[{idx}].batch")
+            ):
                 row = _require_dict(row_obj, f"event[{idx}].batch[{r_idx}]")
                 d = doc_id_map[_require_non_empty_str(row.get("docId"), f"event[{idx}].batch[{r_idx}].docId")]
                 new_val = val_map[_require_non_empty_str(row.get("newVal"), f"event[{idx}].batch[{r_idx}].newVal")]
                 is_del = _require_bool(row.get("del", False), f"event[{idx}].batch[{r_idx}].del")
                 topics = sorted(_parse_topics(row.get("topics", []), f"event[{idx}].batch[{r_idx}].topics"))
-                assumed_raw = row.get("assumed")
+                assumed_raw = _require_field(row, "assumed", f"event[{idx}].batch[{r_idx}].assumed")
                 if assumed_raw is None:
                     assumed_str = "NoDoc"
                 else:
@@ -608,15 +678,24 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
                 client_staged_candidates.append((d, new_val, is_del))
             conflict_ids = [
                 str(doc_id_map[_require_non_empty_str(did, f"event[{idx}].conflictIds[]")])
-                for did in _require_list(ev.get("conflictIds", []), f"event[{idx}].conflictIds")
+                for did in _require_list(
+                    _require_field(ev, "conflictIds", f"event[{idx}].conflictIds"),
+                    f"event[{idx}].conflictIds",
+                )
             ]
             create_ids = [
                 str(doc_id_map[_require_non_empty_str(did, f"event[{idx}].createIds[]")])
-                for did in _require_list(ev.get("createIds", []), f"event[{idx}].createIds")
+                for did in _require_list(
+                    _require_field(ev, "createIds", f"event[{idx}].createIds"),
+                    f"event[{idx}].createIds",
+                )
             ]
             update_ids = [
                 str(doc_id_map[_require_non_empty_str(did, f"event[{idx}].updateIds[]")])
-                for did in _require_list(ev.get("updateIds", []), f"event[{idx}].updateIds")
+                for did in _require_list(
+                    _require_field(ev, "updateIds", f"event[{idx}].updateIds"),
+                    f"event[{idx}].updateIds",
+                )
             ]
             staged_rows_by_client[c] = client_staged_candidates if not conflict_ids else []
             tla_events.append(
@@ -630,7 +709,10 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
             c = require_known_client(ev.get("client"), f"event[{idx}].client")
             staged = [
                 str(doc_id_map[_require_non_empty_str(did, f"event[{idx}].stagedWrites[]")])
-                for did in _require_list(ev.get("stagedWrites", []), f"event[{idx}].stagedWrites")
+                for did in _require_list(
+                    _require_field(ev, "stagedWrites", f"event[{idx}].stagedWrites"),
+                    f"event[{idx}].stagedWrites",
+                )
             ]
             staged_rows_by_client.pop(c, None)
             tla_events.append(
@@ -641,7 +723,10 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
             c = require_known_client(ev.get("client"), f"event[{idx}].client")
             staged = [
                 str(doc_id_map[_require_non_empty_str(did, f"event[{idx}].stagedWrites[]")])
-                for did in _require_list(ev.get("stagedWrites", []), f"event[{idx}].stagedWrites")
+                for did in _require_list(
+                    _require_field(ev, "stagedWrites", f"event[{idx}].stagedWrites"),
+                    f"event[{idx}].stagedWrites",
+                )
             ]
             tla_events.append(
                 f'[action |-> "PushApply", client |-> {_tla_str(c)}, '
@@ -665,7 +750,10 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
                 staged_rows_by_client.pop(c, None)
                 ret_conflicts = [
                     str(doc_id_map[_require_non_empty_str(did, f"event[{idx}].returnedConflictIds[]")])
-                    for did in _require_list(ev.get("returnedConflictIds", []), f"event[{idx}].returnedConflictIds")
+                    for did in _require_list(
+                        _require_field(ev, "returnedConflictIds", f"event[{idx}].returnedConflictIds"),
+                        f"event[{idx}].returnedConflictIds",
+                    )
                 ]
                 tla_events.append(
                     f'[action |-> "PushCommit", client |-> {_tla_str(c)}, '
@@ -674,7 +762,9 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
                 )
         elif action == "SubscriptionBroadcast":
             docs_tla: list[str] = []
-            for d_idx, doc_obj in enumerate(_require_list(ev.get("docs", []), f"event[{idx}].docs")):
+            for d_idx, doc_obj in enumerate(
+                _require_list(_require_field(ev, "docs", f"event[{idx}].docs"), f"event[{idx}].docs")
+            ):
                 doc = _require_dict(doc_obj, f"event[{idx}].docs[{d_idx}]")
                 d = doc_id_map[_require_non_empty_str(doc.get("id"), f"event[{idx}].docs[{d_idx}].id")]
                 val = val_map[_require_non_empty_str(doc.get("value"), f"event[{idx}].docs[{d_idx}].value")]
@@ -689,7 +779,12 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
         elif action == "DeliverSubscription":
             c = require_known_client(ev.get("client"), f"event[{idx}].client")
             delivered_tla: list[str] = []
-            for d_idx, doc_obj in enumerate(_require_list(ev.get("deliveredDocs", []), f"event[{idx}].deliveredDocs")):
+            for d_idx, doc_obj in enumerate(
+                _require_list(
+                    _require_field(ev, "deliveredDocs", f"event[{idx}].deliveredDocs"),
+                    f"event[{idx}].deliveredDocs",
+                )
+            ):
                 doc = _require_dict(doc_obj, f"event[{idx}].deliveredDocs[{d_idx}]")
                 d = doc_id_map[_require_non_empty_str(doc.get("id"), f"event[{idx}].deliveredDocs[{d_idx}].id")]
                 topics = sorted(_parse_topics(doc.get("topics", []), f"event[{idx}].deliveredDocs[{d_idx}].topics"))
@@ -711,8 +806,8 @@ def translate_trace_to_tla(trace: ParsedTrace) -> str:
             new_val = val_map[_require_non_empty_str(ev.get("newVal"), f"event[{idx}].newVal")]
             is_del = _require_bool(ev.get("del", False), f"event[{idx}].del")
             topics = sorted(_parse_topics(ev.get("topics", []), f"event[{idx}].topics"))
-            raw_ticks = open_uncommitted_ticks.pop(d, 0)
-            if raw_ticks > 0:
+            raw_ticks = open_uncommitted_ticks.pop(d, None)
+            if raw_ticks is not None:
                 doc_current_ver[d] += 1
                 doc_history[d][(new_val, raw_ticks, is_del)] = doc_current_ver[d]
                 doc_history_ms[d][(new_val, raw_ticks // 10_000, is_del)] = doc_current_ver[d]
@@ -857,42 +952,47 @@ def run_tlc_on_trace(
     if shutil.which("java") is None:
         raise TraceValidationError("java (JDK 17+) is required on PATH to run TLC trace validation")
 
-    for required in _REQUIRED_SPEC_FILES:
-        _assert_regular_non_symlink_file(spec_dir / required, f"spec file {required}")
+    spec_contents = {
+        required: _assert_regular_non_symlink_file(spec_dir / required, f"spec file {required}")
+        for required in _REQUIRED_SPEC_FILES
+    }
 
-    with tempfile.TemporaryDirectory(prefix="rxdb_tla_trace_") as tmp_dir_str:
-        work_dir = Path(tmp_dir_str)
-        for required in _REQUIRED_SPEC_FILES:
-            shutil.copy2(spec_dir / required, work_dir / required)
-        (work_dir / "TraceData.tla").write_text(tla_module_text, encoding="utf-8")
-        meta_dir = work_dir / "meta"
+    try:
+        with tempfile.TemporaryDirectory(prefix="rxdb_tla_trace_") as tmp_dir_str:
+            work_dir = Path(tmp_dir_str)
+            for required, content in spec_contents.items():
+                (work_dir / required).write_bytes(content)
+            (work_dir / "TraceData.tla").write_text(tla_module_text, encoding="utf-8")
+            meta_dir = work_dir / "meta"
 
-        completed = subprocess.run(
-            [
-                "java",
-                "-XX:+UseParallelGC",
-                "-cp",
-                str(tla_jar),
-                "tlc2.TLC",
-                "-workers",
-                TLC_WORKERS,
-                "-fp",
-                TLC_FP,
-                "-seed",
-                TLC_SEED,
-                "-cleanup",
-                "-metadir",
-                str(meta_dir),
-                "-config",
-                str(work_dir / "TraceValidation.cfg"),
-                str(work_dir / "TraceValidation.tla"),
-            ],
-            cwd=str(work_dir),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            check=False,
-        )
+            completed = subprocess.run(
+                [
+                    "java",
+                    "-XX:+UseParallelGC",
+                    "-cp",
+                    str(tla_jar),
+                    "tlc2.TLC",
+                    "-workers",
+                    TLC_WORKERS,
+                    "-fp",
+                    TLC_FP,
+                    "-seed",
+                    TLC_SEED,
+                    "-cleanup",
+                    "-metadir",
+                    str(meta_dir),
+                    "-config",
+                    str(work_dir / "TraceValidation.cfg"),
+                    str(work_dir / "TraceValidation.tla"),
+                ],
+                cwd=str(work_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                check=False,
+            )
+    except OSError as exc:
+        raise TraceValidationError(f"Failed to execute TLC trace validation: {exc}") from exc
 
     output = completed.stdout
     rc = completed.returncode
@@ -972,7 +1072,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.spec_dir is not None
             else _assert_non_symlink_dir(_default_spec_dir(), "default spec directory")
         )
-        tla_jar = None if args.translate_only else resolve_and_verify_tla_jar(args.tla_jar)
+        if args.translate_only:
+            tla_jar = resolve_and_verify_tla_jar(args.tla_jar) if args.tla_jar is not None else None
+        else:
+            tla_jar = resolve_and_verify_tla_jar(args.tla_jar)
 
         trace_paths = [_validate_path_arg(raw, "trace file") for raw in args.traces]
 
@@ -1008,7 +1111,7 @@ def main(argv: list[str] | None = None) -> int:
                 else f"{parsed.scenario} ({len(parsed.events)} events)"
             )
             print(f"  [PASS] {label}")
-    except TraceValidationError as exc:
+    except (TraceValidationError, OSError) as exc:
         print(f"trace-validation-error: {exc}", file=sys.stderr)
         return 2
 

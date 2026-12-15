@@ -68,6 +68,25 @@ python3 -B -m unittest scripts/test_check_tla.py
 
 [`scripts/check_tla.sh`](../scripts/check_tla.sh) automatically downloads `tlaplus/tlaplus` `v1.7.4` `tla2tools.jar` to `${XDG_CACHE_HOME:-$HOME/.cache}/rxdbdotnet/tla2tools-v1.7.4.jar` (overridable via `TLA2TOOLS_CACHE`), verifies its pinned SHA-256 digest fail-closed, runs TLC deterministically (`-workers 1 -fp 0 -seed 1`) using a disposable temporary `-metadir` (leaving zero `states/` files behind), and verifies `Protocol.cfg` plus all five `Finding*.cfg` counterexamples.
 
+## TLC Trace Validation Against Live Runtime Runs
+
+Model checking alone verifies the abstract TLA+ protocol model; **TLC trace validation** closes the spec-to-code gap by replaying real transition traces captured from live `RxDBDotNet` and `RxDBDotNet.SqlServer` runs directly through TLC against the shared operators and safety invariants in [`formal/replication-protocol/RxDBReplicationCore.tla`](../formal/replication-protocol/RxDBReplicationCore.tla) and [`formal/replication-protocol/TraceValidation.tla`](../formal/replication-protocol/TraceValidation.tla).
+
+- **Zero-overhead-when-disabled hooks:** `RxDBDotNet.Diagnostics.ReplicationDiagnostics` (`"RxDBDotNet.Replication"`) and `RxDBDotNet.SqlServer.SqlServerReplicationDiagnostics` (`"RxDBDotNet.SqlServer.Replication"`) emit strongly-typed diagnostic payloads only when a `DiagnosticListener` observer is attached.
+- **Representative validated scenarios (`tests/RxDBDotNet.Tests/TraceValidation/`):** Tie-group 7-digit pulls, push read-authorization denial, mixed-batch partial-write denial, deterministic concurrent `RowVersion` TOCTOU barrier races + retry, SQL Server RCSI `MIN_ACTIVE_ROWVERSION()` pull visibility, and topic-filtered + unfiltered subscriptions.
+- **Fail-closed negative regression checks:** Both `scripts/test_validate_tla_traces.py` and `TlaTraceValidationTests` mutate real traces (injecting lost committed updates, unauthorized disclosures, partial batch writes, out-of-scope subscription deliveries, truncated checkpoints, and premature RCSI pulls) and assert TLC rejects each tampered trace on its exact expected invariant or deadlock.
+
+Run the trace-validation tests locally (after `./scripts/check_tla.sh` caches pinned `tla2tools.jar`):
+
+```bash
+python3 -B -m unittest scripts/test_validate_tla_traces.py
+RXDB_REQUIRE_TLC_TRACE_VALIDATION=1 dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
+  --configuration Release \
+  --filter "FullyQualifiedName~TlaTraceValidationTests"
+```
+
+Set `RXDB_TRACE_OUTPUT_DIR=/path/to/dir` during `dotnet test` to export recorded NDJSON traces for standalone validation with `python3 -B scripts/validate_tla_traces.py <trace.ndjson>`.
+
 ## Property-Based Testing (`CsCheck`)
 
 Alongside TLA+, [`tests/RxDBDotNet.Tests/ReplicationPropertyTests.cs`](../tests/RxDBDotNet.Tests/ReplicationPropertyTests.cs) runs deterministic seeded `CsCheck` property tests directly against the real Hot Chocolate execution pipeline and `RxDBDotNet` resolvers:

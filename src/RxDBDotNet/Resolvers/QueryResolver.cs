@@ -4,9 +4,11 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using HotChocolate;
 using HotChocolate.Data;
 using HotChocolate.Execution;
 using HotChocolate.Resolvers;
+using RxDBDotNet.Diagnostics;
 using RxDBDotNet.Documents;
 using RxDBDotNet.Models;
 using RxDBDotNet.Services;
@@ -107,9 +109,10 @@ public sealed class QueryResolver<TDocument> where TDocument : class, IReplicate
         // the same checkpoint to indicate that the client is up-to-date.
         // This allows the client to maintain its current sync state and efficiently
         // handle subsequent synchronization requests.
+        DocumentPullBulk<TDocument> result;
         if (documents.Count == 0)
         {
-            return new DocumentPullBulk<TDocument>
+            result = new DocumentPullBulk<TDocument>
             {
                 Documents = [],
                 Checkpoint = checkpoint ?? new Checkpoint
@@ -119,19 +122,36 @@ public sealed class QueryResolver<TDocument> where TDocument : class, IReplicate
                 },
             };
         }
-
-        // The new checkpoint is based on the last document in the returned set
-        // This ensures that the next pull will start from where this one left off
-        var newCheckpoint = new Checkpoint
+        else
         {
-            UpdatedAt = documents[^1].UpdatedAt,
-            LastDocumentId = documents[^1].Id,
-        };
+            // The new checkpoint is based on the last document in the returned set
+            // This ensures that the next pull will start from where this one left off
+            var newCheckpoint = new Checkpoint
+            {
+                UpdatedAt = documents[^1].UpdatedAt,
+                LastDocumentId = documents[^1].Id,
+            };
 
-        return new DocumentPullBulk<TDocument>
+            result = new DocumentPullBulk<TDocument>
+            {
+                Documents = documents,
+                Checkpoint = newCheckpoint,
+            };
+        }
+
+        if (ReplicationDiagnostics.IsEnabled(ReplicationDiagnostics.PullCompleted))
         {
-            Documents = documents,
-            Checkpoint = newCheckpoint,
-        };
+            ReplicationDiagnostics.Write(
+                ReplicationDiagnostics.PullCompleted,
+                new ReplicationPullCompletedEvent(
+                    typeof(TDocument).Name,
+                    context.GetUser(),
+                    checkpoint,
+                    limit,
+                    ReplicationDiagnostics.CreateDocumentSnapshots(result.Documents),
+                    result.Checkpoint));
+        }
+
+        return result;
     }
 }

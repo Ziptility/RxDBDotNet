@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using RxDBDotNet.Diagnostics;
 using RxDBDotNet.Documents;
 using RxDBDotNet.Services;
 
@@ -383,9 +384,25 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
                     cancellationToken)
                 .ConfigureAwait(false);
 
-            return committed
-                ? (conflicts, CompleteCommittedChanges())
-                : (conflicts, []);
+            if (!committed)
+            {
+                return (conflicts, []);
+            }
+
+            var eventsToPublish = CompleteCommittedChanges();
+            if (SqlServerReplicationDiagnostics.IsEnabled(SqlServerReplicationDiagnostics.PushCommitted))
+            {
+                SqlServerReplicationDiagnostics.Write(
+                    SqlServerReplicationDiagnostics.PushCommitted,
+                    new SqlServerPushCommittedEvent(
+                        typeof(TDocument).Name,
+                        ReplicationDiagnostics.CurrentPushId,
+                        SqlServerReplicationDiagnostics.CreateCommittedSnapshots(
+                            eventsToPublish,
+                            id => _stampedMetadata[id].RowVersion)));
+            }
+
+            return (conflicts, eventsToPublish);
         }
         finally
         {
@@ -463,7 +480,7 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
     {
         var conflictingIds = ExtractConflictingDocumentIds(exception);
         await SafeRollbackAsync(transaction).ConfigureAwait(false);
-        return new DocumentConcurrencyException(
+        return CreateConcurrencyException(
             "A concurrent modification was detected while saving replicated documents.",
             conflictingIds,
             exception);
@@ -627,11 +644,30 @@ public abstract class SqlServerDocumentService<TDbContext, TEntity, TDocument> :
 
         if (existingIds.Count > 0)
         {
-            throw new DocumentConcurrencyException(
+            throw CreateConcurrencyException(
                 "A concurrent document creation conflict was detected.",
                 existingIds,
                 exception);
         }
+    }
+
+    private static DocumentConcurrencyException CreateConcurrencyException(
+        string message,
+        IReadOnlyList<Guid> conflictingIds,
+        Exception innerException)
+    {
+        if (SqlServerReplicationDiagnostics.IsEnabled(SqlServerReplicationDiagnostics.PushRolledBack))
+        {
+            SqlServerReplicationDiagnostics.Write(
+                SqlServerReplicationDiagnostics.PushRolledBack,
+                new SqlServerPushRolledBackEvent(
+                    typeof(TDocument).Name,
+                    ReplicationDiagnostics.CurrentPushId,
+                    [.. conflictingIds],
+                    innerException.GetType().Name));
+        }
+
+        return new DocumentConcurrencyException(message, conflictingIds, innerException);
     }
 
     private static List<Guid> ExtractConflictingDocumentIds(DbUpdateException exception)

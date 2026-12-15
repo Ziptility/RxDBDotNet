@@ -4,11 +4,14 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using HotChocolate;
 using HotChocolate.Execution;
 using HotChocolate.Resolvers;
 using HotChocolate.Subscriptions;
+using RxDBDotNet.Diagnostics;
 using RxDBDotNet.Documents;
 using RxDBDotNet.Models;
 
@@ -46,12 +49,13 @@ public class SubscriptionResolver<TDocument> where TDocument : IReplicatedDocume
             ? new HashSet<string>(topics, StringComparer.Ordinal)
             : null;
 
-        return DocumentChangedStreamInternal(eventReceiver, topicSet, cancellationToken);
+        return DocumentChangedStreamInternal(eventReceiver, topicSet, context.GetUser(), cancellationToken);
     }
 
     private static async IAsyncEnumerable<DocumentPullBulk<TDocument>> DocumentChangedStreamInternal(
         ITopicEventReceiver eventReceiver,
         HashSet<string>? topicSet,
+        ClaimsPrincipal? currentUser,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var streamName = $"Stream_{typeof(TDocument).Name}";
@@ -68,6 +72,18 @@ public class SubscriptionResolver<TDocument> where TDocument : IReplicatedDocume
                 var filtered = FilterBulkByTopics(result, topicSet);
                 if (filtered is not null)
                 {
+                    if (ReplicationDiagnostics.IsEnabled(ReplicationDiagnostics.SubscriptionDelivered))
+                    {
+                        ReplicationDiagnostics.Write(
+                            ReplicationDiagnostics.SubscriptionDelivered,
+                            new ReplicationSubscriptionDeliveredEvent(
+                                typeof(TDocument).Name,
+                                currentUser,
+                                topicSet is null ? [] : [.. topicSet],
+                                ReplicationDiagnostics.CreateDocumentSnapshots(filtered.Documents),
+                                filtered.Checkpoint));
+                    }
+
                     yield return filtered;
                 }
             }

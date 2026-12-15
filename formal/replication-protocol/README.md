@@ -93,3 +93,22 @@ The script automatically downloads `tlaplus/tlaplus` `v1.7.4` `tla2tools.jar` in
 Optional environment variable:
 
 - `TLA2TOOLS_CACHE`: Override the default cached jar path with a non-symlink regular file path (still SHA-256 verified fail-closed against `v1.7.4`).
+
+## TLC Trace Validation (`TraceValidation.tla`)
+
+To close the spec-to-code gap between `RxDBReplicationProtocol.tla` and the live C# runtime, shared protocol operators (checkpoint ordering, tie-tolerant pull pagination, push conflict categorization, batch write authorization, and all five safety invariant predicates) live in `RxDBReplicationCore.tla` and are extended by both `RxDBReplicationProtocol.tla` and `TraceValidation.tla`.
+
+- **Opt-in runtime diagnostic listeners (zero overhead when disabled):**
+  - `RxDBDotNet.Diagnostics.ReplicationDiagnostics` (`DiagnosticListener` `"RxDBDotNet.Replication"`) emits structured protocol transitions (`PullCompleted`, `PushAuthorizationFailed`, `PushCategorized`, `PushApplied`, `PushCommitted`, `PushConcurrencyConflict`, `SubscriptionDelivered`) only when an observer subscribes.
+  - `RxDBDotNet.SqlServer.SqlServerReplicationDiagnostics` (`DiagnosticListener` `"RxDBDotNet.SqlServer.Replication"`) emits post-commit SQL Server `SYSDATETIMEOFFSET()` timestamps + `RowVersion` snapshots (`PushCommitted`) and concurrency/duplicate-key transaction rollbacks (`PushRolledBack`).
+- **Deterministic NDJSON-to-TLA+ validator (`scripts/validate_tla_traces.py`):** Translates recorded NDJSON traces (preserving exact GUID ordinal order and 7-digit sub-millisecond UTC tick ordering) into a temporary `TraceData.tla` module and replays them through pinned `tla2tools.jar v1.7.4` against `TraceValidation.tla` / `TraceValidation.cfg` with `CHECK_DEADLOCK TRUE`, all five safety invariants, and `TraceReachedEnd`.
+- **Running trace validation locally:**
+
+```bash
+python3 -B -m unittest scripts/test_validate_tla_traces.py
+RXDB_REQUIRE_TLC_TRACE_VALIDATION=1 dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
+  --configuration Release \
+  --filter "FullyQualifiedName~TlaTraceValidationTests"
+```
+
+Pass `--expect-failure <Deadlock|InvariantName>` to `scripts/validate_tla_traces.py` to confirm synthetic tampered traces (lost committed updates, unauthorized conflict disclosure, out-of-scope subscription delivery, partial batch writes, truncated checkpoints, or RCSI premature pulls) are rejected fail-closed by TLC.

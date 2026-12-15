@@ -673,6 +673,177 @@ public sealed class RxdbVerifyCliBoundaryTests
         result.StdErr.Should().Contain("did not match expected TLC outcome (NoUnauthorizedDisclosure)");
     }
 
+    [Fact]
+    public async Task TlcRunner_ShouldPassIsolatedExistingJavaTmpDirAndCleanUp()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var tlaJar = RequireOrSkipTlaJar(requireJava: false);
+        if (tlaJar is null)
+        {
+            return;
+        }
+
+        using var workspace = new TempWorkspace();
+        var fakeBinDir = Path.Combine(workspace.RootPath, "fake-java-bin");
+        var sharedTmpDir = Path.Combine(workspace.RootPath, "shared-tmp");
+        Directory.CreateDirectory(fakeBinDir);
+        Directory.CreateDirectory(sharedTmpDir);
+
+        var logPath = Path.Combine(workspace.RootPath, "java-invocations.log");
+        var fakeJavaPath = Path.Combine(fakeBinDir, "java");
+        const string fakeJavaScript =
+            "#!/bin/sh\n" +
+            "set -eu\n" +
+            "java_tmp=\"\"\n" +
+            "saw_main=0\n" +
+            "tmp_before_main=0\n" +
+            "for arg in \"$@\"; do\n" +
+            "  case \"$arg\" in\n" +
+            "    -Djava.io.tmpdir=*)\n" +
+            "      java_tmp=\"${arg#-Djava.io.tmpdir=}\"\n" +
+            "      if [ \"$saw_main\" -eq 0 ]; then\n" +
+            "        tmp_before_main=1\n" +
+            "      fi\n" +
+            "      ;;\n" +
+            "    tlc2.TLC)\n" +
+            "      saw_main=1\n" +
+            "      ;;\n" +
+            "  esac\n" +
+            "done\n" +
+            "exists=0\n" +
+            "if [ -n \"$java_tmp\" ] && [ -d \"$java_tmp\" ] && [ ! -L \"$java_tmp\" ]; then\n" +
+            "  exists=1\n" +
+            "fi\n" +
+            "printf '%s|%s|%s|%s|%s\\n' \"$(pwd -P)\" \"$java_tmp\" \"${TMPDIR:-}\" \"$exists\" \"$tmp_before_main\" >> \"$RXDB_FAKE_JAVA_LOG\"\n" +
+            "printf 'Model checking completed. No error has been found.\\n'\n";
+        await File.WriteAllTextAsync(fakeJavaPath, fakeJavaScript, Utf8NoBom);
+        File.SetUnixFileMode(
+            fakeJavaPath,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+
+        var tracePath1 = await workspace.WriteTextFileAsync("valid-1.ndjson", ValidTraceNdjson);
+        var tracePath2 = await workspace.WriteTextFileAsync("valid-2.ndjson", ValidTraceNdjson);
+
+        var env = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["PATH"] = $"{fakeBinDir}:/usr/bin:/bin",
+            ["TMPDIR"] = sharedTmpDir,
+            ["RXDB_FAKE_JAVA_LOG"] = logPath,
+        };
+
+        var result = await RunCliAsync(
+            ["tla-trace", "--spec-dir", GetRealSpecDir(), "--tla-jar", tlaJar, tracePath1, tracePath2],
+            env);
+
+        result.ExitCode.Should().Be(0, $"fake java invocation should succeed:\nSTDOUT:\n{result.StdOut}\nSTDERR:\n{result.StdErr}");
+        File.Exists(logPath).Should().BeTrue();
+
+        var lines = await File.ReadAllLinesAsync(logPath);
+        lines.Should().HaveCount(2);
+
+        var seenJavaTmpDirs = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var line in lines)
+        {
+            var parts = line.Split('|');
+            parts.Should().HaveCount(5, $"unexpected fake java log line: {line}");
+
+            var workDir = parts[0];
+            var javaTmpDir = parts[1];
+            var childTmpDirEnv = parts[2];
+            var existedAsRealDir = parts[3];
+            var flagBeforeMain = parts[4];
+
+            javaTmpDir.Should().NotBeNullOrEmpty("TLC java invocation must pass -Djava.io.tmpdir=<isolated-dir>");
+            flagBeforeMain.Should().Be("1", "-Djava.io.tmpdir must be passed as a JVM option before tlc2.TLC");
+            existedAsRealDir.Should().Be("1", "the isolated java.io.tmpdir directory must already exist as a non-symlink directory before java starts");
+            javaTmpDir.Should().Be(Path.Combine(workDir, "tmp"));
+            childTmpDirEnv.Should().Be(javaTmpDir);
+            seenJavaTmpDirs.Add(javaTmpDir).Should().BeTrue("each TLC invocation must receive a distinct isolated java.io.tmpdir");
+
+            Directory.Exists(javaTmpDir).Should().BeFalse("isolated java.io.tmpdir must be cleaned up after TLC exits");
+            Directory.Exists(workDir).Should().BeFalse("temporary TLC workDir must be cleaned up after TLC exits");
+        }
+
+        Directory.GetFileSystemEntries(sharedTmpDir).Should().BeEmpty("shared TMPDIR must have zero leftover temporary directories or extracted TLA+ modules");
+    }
+
+    [Fact]
+    public async Task TlcRunner_ShouldIsolateStandardModuleExtractionUnderConcurrentRuns()
+    {
+        var tlaJar = RequireOrSkipTlaJar(requireJava: true);
+        if (tlaJar is null)
+        {
+            return;
+        }
+
+        using var workspace = new TempWorkspace();
+        var sharedTmpDir = Path.Combine(workspace.RootPath, "concurrent-shared-tmp");
+        Directory.CreateDirectory(sharedTmpDir);
+        var tracePath = await workspace.WriteTextFileAsync("violation.ndjson", ViolatingTraceNdjson);
+
+        var env = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["TMPDIR"] = sharedTmpDir,
+        };
+
+        const int concurrency = 8;
+        var tasks = new Task<(int ExitCode, string StdOut, string StdErr)>[concurrency];
+        for (var i = 0; i < concurrency; i++)
+        {
+            tasks[i] = RunCliAsync(
+                ["tla-trace", "--spec-dir", GetRealSpecDir(), "--tla-jar", tlaJar, tracePath],
+                env);
+        }
+
+        var results = await Task.WhenAll(tasks);
+        var seenNaturalsDirs = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var result in results)
+        {
+            result.ExitCode.Should().Be(1);
+            result.StdErr.Should().NotContain("NullPointerException");
+            result.StdErr.Should().NotContain("Module-Table lookup failure");
+            result.StdErr.Should().Contain("Error: Invariant NoUnauthorizedDisclosure is violated.");
+
+            string? traceValidationDir = null;
+            string? naturalsDir = null;
+            foreach (var rawLine in result.StdErr.Split('\n'))
+            {
+                var line = rawLine.Trim();
+                const string prefix = "Parsing file ";
+                if (!line.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var parsedPath = line[prefix.Length..].Trim();
+                if (parsedPath.EndsWith("TraceValidation.tla", StringComparison.Ordinal))
+                {
+                    traceValidationDir = Path.GetDirectoryName(parsedPath);
+                }
+                else if (parsedPath.EndsWith("Naturals.tla", StringComparison.Ordinal))
+                {
+                    naturalsDir = Path.GetDirectoryName(parsedPath);
+                }
+            }
+
+            traceValidationDir.Should().NotBeNullOrEmpty($"TLC output must record parsed TraceValidation.tla:\n{result.StdErr}");
+            naturalsDir.Should().NotBeNullOrEmpty($"TLC output must record parsed Naturals.tla:\n{result.StdErr}");
+            naturalsDir.Should().Be(
+                Path.Combine(traceValidationDir!, "tmp"),
+                $"Naturals.tla must be extracted into the per-invocation isolated tmp directory, not shared java.io.tmpdir:\n{result.StdErr}");
+            seenNaturalsDirs.Add(naturalsDir!).Should().BeTrue("concurrent TLC invocations must extract standard modules into distinct directories");
+        }
+
+        Directory.GetFileSystemEntries(sharedTmpDir).Should().BeEmpty("all per-invocation workDirs and extracted standard modules must be cleaned up");
+    }
+
     private static string GetRealSpecDir()
     {
         return Path.Combine(TlaTraceValidatorRunner.FindRepoRoot(), "formal", "replication-protocol");

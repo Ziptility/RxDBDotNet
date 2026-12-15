@@ -51,8 +51,29 @@ def cleanupDirQuiet (dir : System.FilePath) : IO Unit := do
   catch _ =>
     pure ()
 
+def hasJavaInDirs : List System.FilePath → IO Bool
+  | [] => pure false
+  | dir :: rest => do
+    let candidate := dir / "java"
+    let found ← try
+      let st ← candidate.metadata
+      pure (st.type == .file)
+    catch _ =>
+      pure false
+    if found then pure true else hasJavaInDirs rest
+
+def hasJavaOnPath : IO Bool := do
+  match ← IO.getEnv "PATH" with
+  | none => pure false
+  | some raw =>
+    if raw.isEmpty then pure false
+    else hasJavaInDirs (System.SearchPath.parse raw)
+
 def runTlcOnTrace (tlaModuleText : String) (specDir tlaJarAbs : System.FilePath)
     (expectFailure : Option String) : IO (Except String (Bool × String)) := do
+  if !(← hasJavaOnPath) then
+    pure (Except.error "java (JDK 17+) is required on PATH to run TLC trace validation")
+  else
   match ← readSpecFiles specDir requiredSpecFiles with
   | .error e => pure (.error e)
   | .ok specContents =>
@@ -95,10 +116,14 @@ def runTlcOnTrace (tlaModuleText : String) (specDir tlaJarAbs : System.FilePath)
             match procRes with
             | Except.error e => pure (Except.error e)
             | Except.ok out =>
-              let combined := out.stdout ++ out.stderr
-              let rc : Int := Int.ofNat out.exitCode.toNat
-              let ok := RxDBVerifyCore.TlcOutcome.checkTlcOutcome expectFailure rc combined
-              pure (.ok (ok, combined))
+              if out.exitCode == 126 || out.exitCode == 127 ||
+                  RxDBVerifyCore.TlcOutcome.containsSubstr "could not execute external process" out.stderr then
+                pure (Except.error s!"java (JDK 17+) is required on PATH to run TLC trace validation ({out.stderr.trimAscii.toString})")
+              else
+                let combined := out.stdout ++ out.stderr
+                let rc : Int := Int.ofNat out.exitCode.toNat
+                let ok := RxDBVerifyCore.TlcOutcome.checkTlcOutcome expectFailure rc combined
+                pure (.ok (ok, combined))
       finally
         cleanupDirQuiet workDir
 

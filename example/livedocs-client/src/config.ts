@@ -1,7 +1,11 @@
 // example/livedocs-client/src/config.ts
+const readPublicEnv = (value: string | undefined, fallback: string): string => {
+  const trimmed = value?.trim();
+  return trimmed !== undefined && trimmed.length > 0 ? trimmed : fallback;
+};
+
 export const API_CONFIG = {
-  GRAPHQL_ENDPOINT: 'http://localhost:5414/graphql',
-  WS_ENDPOINT: 'ws://localhost:5414/graphql',
-  DEFAULT_JWT_TOKEN:
-    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIyZDI5MTMyYS0yNmQzLTQ4OTYtYjAxMC1iODg3YmQ4Mzk0MWMiLCJqdGkiOiI3YzY4NTUzMS0zZmRhLTQzM2UtODU4Ni1lOGI3ZjBhMzY1NjEiLCJodHRwOi8vc2NoZW1hcy5taWNyb3NvZnQuY29tL3dzLzIwMDgvMDYvaWRlbnRpdHkvY2xhaW1zL3JvbGUiOiJTeXN0ZW1BZG1pbiIsImVtYWlsIjoic3lzdGVtYWRtaW5AbGl2ZWRvY3MuZXhhbXBsZS5vcmciLCJpYXQiOjE3MjY3ODMyNTAsIm5iZiI6MTcyNjc4MzI1MCwiaHR0cDovL2xpdmVkb2NzLmV4YW1wbGUub3JnL2NsYWltcy93b3Jrc3BhY2UiOiJjYWFmZTQxOS0yMDhmLTRlNTAtODAzZS01ZTEwNTQzYzRlM2UiLCJleHAiOjI1MzQwMjMwMDgwMCwiaXNzIjoiTGl2ZURvY3NFeGFtcGxlQXBwIiwiYXVkIjoiVW5pdFRlc3RBbmRFeGFtcGxlQ2xpZW50cyJ9.Pl-rDZo3dxOJkAyUTcSbMrxYkTDAWx91JBXVWfyoq9A',
+  GRAPHQL_ENDPOINT: readPublicEnv(process.env.NEXT_PUBLIC_GRAPHQL_ENDPOINT, 'http://localhost:5414/graphql'),
+  WS_ENDPOINT: readPublicEnv(process.env.NEXT_PUBLIC_WS_ENDPOINT, 'ws://localhost:5414/graphql'),
+  DEFAULT_JWT_TOKEN: readPublicEnv(process.env.NEXT_PUBLIC_DEFAULT_JWT_TOKEN, ''),
 } as const;

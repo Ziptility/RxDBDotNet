@@ -172,14 +172,9 @@ docker compose -f example/docker-compose.yml up -d
 
 # 2. Run the GraphQL API (http://localhost:5414/graphql)
 dotnet run --project example/LiveDocs.GraphQLApi
-
-# 3. In another terminal, start the Next.js RxDB client (http://localhost:3000)
-cd example/livedocs-client
-npm ci
-npm run dev
 ```
 
-Override `ConnectionStrings__sqldata` or `ConnectionStrings__redis` if you customize local ports or `MSSQL_SA_PASSWORD`. For client query builders and replication wiring details, see [example/livedocs-client/README.md](https://github.com/Ziptility/RxDBDotNet/blob/main/example/livedocs-client/README.md).
+Override `ConnectionStrings__sqldata` or `ConnectionStrings__redis` if you customize local ports or `MSSQL_SA_PASSWORD`. Follow [example/livedocs-client/README.md](https://github.com/Ziptility/RxDBDotNet/blob/main/example/livedocs-client/README.md#running-the-example) to configure `.env.local` and start the Next.js RxDB client (`http://localhost:3000`), and see the rest of that guide for client query builders and replication wiring details.
 
 ## Documentation
 

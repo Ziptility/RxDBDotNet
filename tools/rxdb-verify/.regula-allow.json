@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "allow": [
+    {
+      "rule": "RG3010",
+      "module": "RxDBVerifyCore",
+      "imported": "RxDBVerifyCore.Types",
+      "reason": "Intentional Lake library root re-export hub for RxDBVerifyCore."
+    },
+    {
+      "rule": "RG3010",
+      "module": "RxDBVerifyCore",
+      "imported": "RxDBVerifyCore.Iso8601",
+      "reason": "Intentional Lake library root re-export hub for RxDBVerifyCore."
+    },
+    {
+      "rule": "RG3010",
+      "module": "RxDBVerifyCore",
+      "imported": "RxDBVerifyCore.CliPath",
+      "reason": "Intentional Lake library root re-export hub for RxDBVerifyCore."
+    },
+    {
+      "rule": "RG3010",
+      "module": "RxDBVerifyCore",
+      "imported": "RxDBVerifyCore.TlaIdent",
+      "reason": "Intentional Lake library root re-export hub for RxDBVerifyCore."
+    },
+    {
+      "rule": "RG3010",
+      "module": "RxDBVerifyCore",
+      "imported": "RxDBVerifyCore.Compress",
+      "reason": "Intentional Lake library root re-export hub for RxDBVerifyCore."
+    },
+    {
+      "rule": "RG3010",
+      "module": "RxDBVerifyCore",
+      "imported": "RxDBVerifyCore.AssumedVersion",
+      "reason": "Intentional Lake library root re-export hub for RxDBVerifyCore."
+    },
+    {
+      "rule": "RG3010",
+      "module": "RxDBVerifyCore",
+      "imported": "RxDBVerifyCore.TlcOutcome",
+      "reason": "Intentional Lake library root re-export hub for RxDBVerifyCore."
+    }
+  ]
+}

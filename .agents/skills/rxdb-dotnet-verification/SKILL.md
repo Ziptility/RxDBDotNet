@@ -1,6 +1,6 @@
 ---
 name: rxdb-dotnet-verification
-description: End-to-end local verification runbook for Ziptility/RxDBDotNet covering lockfile, secret, 100% coverage, Python hygiene, and workflow guards, Release build and NuGet pack, unit/CsCheck/Docker integration tests, TLA+/TLC model checking, and example client verification.
+description: End-to-end local verification runbook for Ziptility/RxDBDotNet covering lockfile, secret, 100% coverage, Python hygiene, and workflow guards, Release build and NuGet pack, unit/CsCheck/Docker integration tests, TLA+/TLC and Lean 4 formal verification, and example client verification.
 ---
 
 # RxDBDotNet Verification Runbook
@@ -12,6 +12,7 @@ Run every applicable gate from the repository root before opening or updating a 
 - `.NET 8.0 SDK` (`dotnet --info`, pinned via `global.json`)
 - `python3` (`3.11+`)
 - `java` (`JDK 17+`, required for `./scripts/check_tla.sh` and TLC trace validation)
+- `lean` / `lake` (pinned in `tools/rxdb-verify/lean-toolchain`) and `no-comments` (pinned in `tools/rxdb-verify/no-comments.pin`, required for `tools/rxdb-verify/` build, formal gates, and trace-validation tests)
 - `node` (`22.x`) and `npm` (required for `scripts/test_triage_workflow.py` and `example/livedocs-client`)
 - Docker-compatible container runtime (required for `[Collection("DockerSetup")]` integration tests; export `DOCKER_HOST` if using a non-default socket)
 
@@ -78,15 +79,9 @@ python3 -B scripts/check_coverage.py
 - Tests must exercise only the public API surface (never direct resolver/scalar instantiation or mocked `IResolverContext`). Remove unreachable dead code instead of adding implementation-detail tests.
 - If an earlier run changed the example database schema, recreate the reusable `rxdbdotnet_test_db` and `rxdbdotnet_test_redis` containers before re-running.
 
-## 4. TLA+ / TLC Formal Verification
+## 4. TLA+ / TLC & Lean 4 Formal Verification
 
-```bash
-python3 -B -m unittest scripts/test_check_tla.py
-./scripts/check_tla.sh
-python3 -B -m unittest scripts/test_validate_tla_traces.py
-```
-
-Verify `Protocol.cfg` passes with zero errors, all five `Finding*.cfg` counterexample configurations report their expected invariant or temporal property violations, and the trace-validator unit/TLC checks pass. See `.agents/skills/rxdb-dotnet-formal-verification/SKILL.md` for running live runtime trace validation (`RXDB_REQUIRE_TLC_TRACE_VALIDATION=1`).
+Run every TLA+/TLC, Lean 4 `tools/rxdb-verify/`, and live trace-validation gate (`Protocol.cfg`, all five `Finding*.cfg` counterexamples, `regula`, `lean-intent` `executed=7`, `0` comments, and `RXDB_REQUIRE_TLC_TRACE_VALIDATION=1`) listed in [rxdb-dotnet-formal-verification](../rxdb-dotnet-formal-verification/SKILL.md) and [formal/replication-protocol/README.md](../../../formal/replication-protocol/README.md#tlc-trace-validation-tracevalidationtla).
 
 ## 5. Example Client Build & Dependency Audit
 

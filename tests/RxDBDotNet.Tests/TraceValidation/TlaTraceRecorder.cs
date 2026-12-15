@@ -841,13 +841,14 @@ internal sealed class TlaTraceRecorder : IDisposable
 
 internal static class TlaTraceValidatorRunner
 {
+    private static readonly SemaphoreSlim BuildLock = new(1, 1);
+
     public static async Task ValidateTraceAsync(
         string ndjsonPath,
         string? expectFailure = null,
         CancellationToken cancellationToken = default)
     {
         var repoRoot = FindRepoRoot();
-        var scriptPath = Path.Combine(repoRoot, "scripts", "validate_tla_traces.py");
         var specDir = Path.Combine(repoRoot, "formal", "replication-protocol");
 
         // Optionally export valid recorded traces when RXDB_TRACE_OUTPUT_DIR is configured by CI.
@@ -858,7 +859,7 @@ internal static class TlaTraceValidatorRunner
             File.Copy(ndjsonPath, Path.Combine(exportDir, Path.GetFileName(ndjsonPath)), overwrite: true);
         }
 
-        var pythonBin = ResolvePythonExecutable();
+        var verifierBin = await ResolveVerifierBinaryAsync(repoRoot, cancellationToken);
         var tlaJar = TryResolveCachedTlaJar();
         var hasJava = HasExecutableOnPath("java");
         var requireTlc = string.Equals(
@@ -868,10 +869,10 @@ internal static class TlaTraceValidatorRunner
 
         if (expectFailure is null)
         {
-            // Always verify schema and deterministic TraceData.tla translation.
+            // Always verify schema and deterministic TraceData.tla translation via Lean rxdb-verify.
             var translateResult = await RunProcessAsync(
-                pythonBin,
-                ["-B", scriptPath, "--translate-only", "--spec-dir", specDir, ndjsonPath],
+                verifierBin,
+                ["tla-trace", "--translate-only", "--spec-dir", specDir, ndjsonPath],
                 repoRoot,
                 cancellationToken);
             translateResult.ExitCode.Should().Be(
@@ -890,7 +891,7 @@ internal static class TlaTraceValidatorRunner
             return;
         }
 
-        var args = new List<string> { "-B", scriptPath, "--spec-dir", specDir, "--tla-jar", tlaJar };
+        var args = new List<string> { "tla-trace", "--spec-dir", specDir, "--tla-jar", tlaJar };
         if (!string.IsNullOrWhiteSpace(expectFailure))
         {
             args.Add("--expect-failure");
@@ -899,19 +900,20 @@ internal static class TlaTraceValidatorRunner
 
         args.Add(ndjsonPath);
 
-        var tlcResult = await RunProcessAsync(pythonBin, args, repoRoot, cancellationToken);
+        var tlcResult = await RunProcessAsync(verifierBin, args, repoRoot, cancellationToken);
         tlcResult.ExitCode.Should().Be(
             0,
             $"TLC trace validation failed for {ndjsonPath} (expectFailure={expectFailure ?? "PASS"}):\nSTDOUT:\n{tlcResult.StdOut}\nSTDERR:\n{tlcResult.StdErr}");
     }
 
-    private static string FindRepoRoot()
+    internal static string FindRepoRoot()
     {
         var current = new DirectoryInfo(AppContext.BaseDirectory);
         while (current is not null)
         {
-            var candidate = Path.Combine(current.FullName, "scripts", "validate_tla_traces.py");
-            if (File.Exists(candidate))
+            var lakefile = Path.Combine(current.FullName, "tools", "rxdb-verify", "lakefile.toml");
+            var traceSpec = Path.Combine(current.FullName, "formal", "replication-protocol", "TraceValidation.tla");
+            if (File.Exists(lakefile) && File.Exists(traceSpec))
             {
                 return current.FullName;
             }
@@ -919,30 +921,97 @@ internal static class TlaTraceValidatorRunner
             current = current.Parent;
         }
 
-        throw new InvalidOperationException("Unable to locate repository root containing scripts/validate_tla_traces.py.");
+        throw new InvalidOperationException(
+            "Unable to locate repository root containing tools/rxdb-verify/lakefile.toml and formal/replication-protocol/TraceValidation.tla.");
     }
 
-    private static string ResolvePythonExecutable()
+    internal static async Task<string> ResolveVerifierBinaryAsync(string repoRoot, CancellationToken cancellationToken)
     {
-        if (HasExecutableOnPath("python3"))
+        var explicitBin = Environment.GetEnvironmentVariable("RXDB_VERIFY_BIN");
+        if (!string.IsNullOrWhiteSpace(explicitBin))
         {
-            return "python3";
+            if (!File.Exists(explicitBin))
+            {
+                throw new InvalidOperationException($"RXDB_VERIFY_BIN points to a missing binary: '{explicitBin}'.");
+            }
+
+            return explicitBin;
         }
 
-        if (File.Exists("/opt/homebrew/bin/python3"))
+        var verifyDir = Path.Combine(repoRoot, "tools", "rxdb-verify");
+        var binName = OperatingSystem.IsWindows() ? "rxdb-verify.exe" : "rxdb-verify";
+        var binPath = Path.Combine(verifyDir, ".lake", "build", "bin", binName);
+        if (File.Exists(binPath))
         {
-            return "/opt/homebrew/bin/python3";
+            return binPath;
         }
 
-        if (File.Exists("/usr/local/bin/python3"))
+        await BuildLock.WaitAsync(cancellationToken);
+        try
         {
-            return "/usr/local/bin/python3";
-        }
+            if (File.Exists(binPath))
+            {
+                return binPath;
+            }
 
-        return "python";
+            var lakeBin = TryResolveLakeExecutable();
+            if (lakeBin is null)
+            {
+                throw new InvalidOperationException(
+                    $"rxdb-verify binary not found at '{binPath}' and 'lake' is not on PATH. " +
+                    "Install Lean 4 (tools/rxdb-verify/lean-toolchain) and run '(cd tools/rxdb-verify && lake build --wfail rxdb-verify)' or set RXDB_VERIFY_BIN.");
+            }
+
+            var buildResult = await RunProcessAsync(
+                lakeBin,
+                ["build", "--wfail", "rxdb-verify"],
+                verifyDir,
+                cancellationToken);
+            if (buildResult.ExitCode != 0 || !File.Exists(binPath))
+            {
+                throw new InvalidOperationException(
+                    $"Failed to build rxdb-verify (exit {buildResult.ExitCode}):\nSTDOUT:\n{buildResult.StdOut}\nSTDERR:\n{buildResult.StdErr}");
+            }
+
+            return binPath;
+        }
+        finally
+        {
+            BuildLock.Release();
+        }
     }
 
-    private static string? TryResolveCachedTlaJar()
+    private static string? TryResolveLakeExecutable()
+    {
+        if (HasExecutableOnPath("lake"))
+        {
+            return "lake";
+        }
+
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrEmpty(userProfile))
+        {
+            var elanLake = Path.Combine(userProfile, ".elan", "bin", OperatingSystem.IsWindows() ? "lake.exe" : "lake");
+            if (File.Exists(elanLake))
+            {
+                return elanLake;
+            }
+        }
+
+        if (File.Exists("/opt/homebrew/bin/lake"))
+        {
+            return "/opt/homebrew/bin/lake";
+        }
+
+        if (File.Exists("/usr/local/bin/lake"))
+        {
+            return "/usr/local/bin/lake";
+        }
+
+        return null;
+    }
+
+    internal static string? TryResolveCachedTlaJar()
     {
         return ResolveCachedTlaJarPath(
             Environment.GetEnvironmentVariable("TLA2TOOLS_CACHE"),
@@ -977,7 +1046,7 @@ internal static class TlaTraceValidatorRunner
         return null;
     }
 
-    private static bool HasExecutableOnPath(string name)
+    internal static bool HasExecutableOnPath(string name)
     {
         var pathEnv = Environment.GetEnvironmentVariable("PATH");
         if (string.IsNullOrWhiteSpace(pathEnv))
@@ -1002,11 +1071,12 @@ internal static class TlaTraceValidatorRunner
         return false;
     }
 
-    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunProcessAsync(
+    internal static async Task<(int ExitCode, string StdOut, string StdErr)> RunProcessAsync(
         string fileName,
         IReadOnlyList<string> arguments,
         string workingDirectory,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, string?>? environmentOverrides = null)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -1017,6 +1087,21 @@ internal static class TlaTraceValidatorRunner
             UseShellExecute = false,
             CreateNoWindow = true,
         };
+
+        if (environmentOverrides is not null)
+        {
+            foreach (var (key, value) in environmentOverrides)
+            {
+                if (value is null)
+                {
+                    startInfo.Environment.Remove(key);
+                }
+                else
+                {
+                    startInfo.Environment[key] = value;
+                }
+            }
+        }
 
         foreach (var arg in arguments)
         {

@@ -1,0 +1,20 @@
+{
+  "workspaces": [
+    {
+      "dir": "tools/rxdb-verify",
+      "srcDir": ".",
+      "lakeArgs": [],
+      "toolPrefixes": [],
+      "excludePrefixes": ["specification/"]
+    },
+    {
+      "dir": "tools/rxdb-verify/specification",
+      "srcDir": ".",
+      "lakeArgs": [],
+      "toolPrefixes": [],
+      "excludePrefixes": []
+    }
+  ],
+  "exclude": [],
+  "ratchet": "tools/rxdb-verify/comment-ratchet.json"
+}

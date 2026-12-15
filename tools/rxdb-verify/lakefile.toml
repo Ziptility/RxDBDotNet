@@ -1,0 +1,31 @@
+name = "rxdb-verify"
+defaultTargets = ["RxDBVerifyCore", "RxDBVerifyCLI"]
+lintDriver = "regula/lint"
+lintDriverArgs = ["standard-logical"]
+
+[[require]]
+name = "regula"
+git = "https://github.com/rbeauchamp/regula"
+rev = "v0.19.1"
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+warningAsError = true
+linter.redundantVisibility = true
+linter.omit = true
+linter.extra.dupNamespace = true
+linter.extra.unnecessarySeqFocus = true
+linter.extra.unreachableTactic = true
+
+[[lean_lib]]
+name = "RxDBVerifyCore"
+globs = ["RxDBVerifyCore", "RxDBVerifyCore.+"]
+
+[[lean_lib]]
+name = "RxDBVerifyCLI"
+globs = ["RxDBVerifyCLI", "RxDBVerifyCLI.+"]
+
+[[lean_exe]]
+name = "rxdb-verify"
+root = "RxDBVerifyCLI"

@@ -10,6 +10,36 @@ commands:
       PATH="$HOME/.dotnet:$PATH"
       export PATH
     fi
+    if ! command -v lake >/dev/null 2>&1; then
+      if [ -x "$HOME/.elan/bin/lake" ]; then
+        PATH="$HOME/.elan/bin${PATH:+:$PATH}"
+        export PATH
+      elif [ -x /opt/homebrew/bin/lake ]; then
+        PATH="${PATH:+$PATH:}/opt/homebrew/bin"
+        export PATH
+      elif [ -x /usr/local/bin/lake ]; then
+        PATH="${PATH:+$PATH:}/usr/local/bin"
+        export PATH
+      else
+        echo "lint-error: lake (Lean 4) is required to build and verify tools/rxdb-verify" >&2
+        exit 1
+      fi
+    fi
+    if ! command -v no-comments >/dev/null 2>&1; then
+      if [ -x "$HOME/.local/bin/no-comments" ]; then
+        PATH="$HOME/.local/bin${PATH:+:$PATH}"
+        export PATH
+      elif [ -x /opt/homebrew/bin/no-comments ]; then
+        PATH="${PATH:+$PATH:}/opt/homebrew/bin"
+        export PATH
+      elif [ -x /usr/local/bin/no-comments ]; then
+        PATH="${PATH:+$PATH:}/usr/local/bin"
+        export PATH
+      else
+        echo "lint-error: no-comments is required to enforce zero Lean comments" >&2
+        exit 1
+      fi
+    fi
     if ! command -v shellcheck >/dev/null 2>&1; then
       if [ -x /opt/homebrew/bin/shellcheck ]; then
         PATH="${PATH:+$PATH:}/opt/homebrew/bin"
@@ -71,6 +101,29 @@ commands:
     "$python_bin" -B -m unittest scripts/test_triage_workflow.py
     shellcheck scripts/check_tla.sh
     "$python_bin" -B -m unittest scripts/test_check_tla.py
+    (
+      cd tools/rxdb-verify
+      lake build --wfail
+      lake build --wfail rxdb-verify
+      env -u REGULA_FULL lake lint
+    )
+    (
+      cd tools/rxdb-verify/specification
+      lake build --wfail
+      env -u REGULA_FULL lake lint
+      lake exe lean-intent/lean-intent check \
+        --parent .. \
+        --exclude-module RxDBVerifyCore.Iso8601 \
+        --exclude-module RxDBVerifyCore.CliPath \
+        --exclude-module RxDBVerifyCore.TlaIdent \
+        --exclude-module RxDBVerifyCore.Compress \
+        --exclude-module RxDBVerifyCore.AssumedVersion \
+        --exclude-module RxDBVerifyCore.TlcOutcome \
+        --strict \
+        --no-awaiting \
+        --require-confirmation
+    )
+    no-comments check --base-ref origin/main --bootstrap
     dotnet restore --locked-mode
     dotnet build --configuration Release --no-restore
     tmp_base="${TMPDIR:-/tmp}"
@@ -106,6 +159,14 @@ review:
       instructions: |
         Validate all workflow inputs, Git refs, and release tags fail-closed via env bindings (never interpolating untrusted expressions directly into run: scripts) using strict ASCII SemVer 2.0.0 patterns before actions/checkout, GITHUB_OUTPUT writes, or publish commands.
         Enforce full-SHA pinned third-party actions, minimal job-level permissions, persist-credentials: false, explicit event checks, and strict single-element csproj Version and CHANGELOG.md validation.
+    - path: "tools/rxdb-verify/**"
+      instructions: |
+        Enforce zero Lean comments (--, /- -/, /-- -/, /-! -/) across all .lean files, module headers, and regula standard-logical compliance (zero sorry, custom axioms, partial, unsafe, loops, or panic forms).
+        Preserve strict LeanIntent.Runs reachability (executed=7) and never weaken locked specifications or alter owner-confirmed answers in OwnersLog.lean without fresh explicit owner confirmation.
+        Keep all filesystem, JSON, SHA-256, and TLC process-execution boundaries in RxDBVerifyCLI fail-closed (exit code 2 for CLI/IO/schema/env/SHA-256 errors, exit code 1 for TLC outcome mismatches).
+    - path: "formal/**"
+      instructions: |
+        Keep RxDBReplicationCore.tla, RxDBReplicationProtocol.tla, TraceValidation.tla, and all TLC .cfg files aligned with the live C# protocol semantics and rxdb-verify tla-trace wire format; preserve CHECK_DEADLOCK TRUE and all five safety invariants.
 
 verify:
   tests_as_evidence:

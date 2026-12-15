@@ -1,0 +1,126 @@
+# Confirmation Record: `rxdb-verify` (`tla-trace`) Specification
+
+## Revision & Status
+
+- **Status:** **CHECKPOINT 1 — AWAITING OWNER CONFIRMATION** (zero Lean implementation code exists in `RxDBVerifyCore` or `RxDBVerifyCLI`; all 7 deliverables carry `AwaitingImplementation`).
+- **Specification revision commit:** `fbf4766401b94b88432608ee90e0403a252fdd26` (local branch `swarm/feat-144-lean-trace-validator`; `origin/main` remains `b383ad06ec402c07ffb9ae44923c9d8a4a32e1a7`, unpublished).
+- **Declared specification package:** `rxdb_verify_specification` (`tools/rxdb-verify/specification/`, Lean `v4.36.0`, `lean-intent v0.8.0`, `regula v0.19.1`, `lean-no-comments v0.6.0`).
+- **Declared deliverables (all 7 in `RxDBVerifySpecification.Deliverables`):**
+  1. `iso8601Deliverable` (`RxDBVerifySpecification.Records.iso8601Record`)
+  2. `cliPathDeliverable` (`RxDBVerifySpecification.Records.cliPathRecord`)
+  3. `tlaIdentDeliverable` (`RxDBVerifySpecification.Records.tlaIdentRecord`)
+  4. `ordinalCompressDeliverable` (`RxDBVerifySpecification.Records.ordinalCompressRecord`)
+  5. `tickCompressDeliverable` (`RxDBVerifySpecification.Records.tickCompressRecord`)
+  6. `assumedVersionDeliverable` (`RxDBVerifySpecification.Records.assumedVersionRecord`)
+  7. `tlcOutcomeDeliverable` (`RxDBVerifySpecification.Records.tlcOutcomeRecord`)
+- **In-Lean `OwnersLog` (`RxDBVerifySpecification.OwnersLog`):** Contains only `owners-1` declaring `project rxdb-verify`, `principal richard`. Zero synthetic owner answers exist; every `Explanation.restatement` is `.unconfirmed`.
+
+---
+
+## Owner Words & Provenance
+
+- **Primary public source:** [Ziptility/RxDBDotNet#144](https://github.com/Ziptility/RxDBDotNet/issues/144) (*"formal: add TLC trace validation bridging live RxDBDotNet runs to RxDBReplicationProtocol.tla"*).
+- **Adopted owner decisions (2026-12-15):**
+  1. Replace the Python TLC trace validator with a pure stdlib Lean 4 CLI (`tools/rxdb-verify/`, `rxdb-verify tla-trace`), delete `scripts/validate_tla_traces.py` and `scripts/test_validate_tla_traces.py`, wire inline real TLC trace validation (`RXDB_REQUIRE_TLC_TRACE_VALIDATION=1` + Java 17 + SHA-256-verified `tla2tools-v1.7.4.jar`) into `build-and-test-pr` and Lean 4 checks into `verify-tla` and `.no-mistakes.yaml`, close `#144` with zero new Python, and track porting remaining Python guards in a follow-up issue.
+  2. Pin `leanprover/lean4:v4.36.0` and enforce the full 4-tool verification/validation stack: `regula` (`v0.19.1`, `standard-logical`), `lean-intent` (`v0.8.0`, isolated `specification/` with `OwnersLog` + `--require-confirmation`), `lean-no-comments` (`v0.6.0`, locked at `0` comments), and a `hard-to-vary` (`v0.3.0`) `FORMAL_PROOF` TCB audit before shipping.
+- **Provenance disclosure (prior published code):** Part 1 of `#144` ([PR #183](https://github.com/Ziptility/RxDBDotNet/pull/183), commit `b383ad06ec402c07ffb9ae44923c9d8a4a32e1a7`, merged 2026-12-15) published `scripts/validate_tla_traces.py` and `formal/replication-protocol/TraceValidation.tla` on public `main`. Because the seven pure core deliverables specify the exact pure mathematical sub-contracts replacing `scripts/validate_tla_traces.py` while keeping `TraceValidation.tla` and `TlaTraceRecorder.cs` wire-compatible, the system contract inherits the existing NDJSON/TLA+ wire format from `b383ad0`.
+
+---
+
+## System-Contract Plain-English Restatement (Pending Owner Confirmation)
+
+`rxdb-verify tla-trace` replaces the Python trace validator with a formally specified, proved, pure stdlib Lean 4 CLI whose verified pure core (`RxDBVerifyCore`) implements the seven deterministic sub-contracts below, wrapped by a thin audited IO shell (`RxDBVerifyCLI`) that enforces regular-file/`O_NOFOLLOW`/size bounds, verifies the SHA-256 of `tla2tools-v1.7.4.jar`, renders `TraceData.tla` into a fresh temporary workspace, invokes `java -cp <jar> tlc2.TLC`, and validates TLC's exit code and output fail-closed:
+
+1. **ISO-8601 100ns UTC tick parsing (`iso8601Record`):** Maps every string `s` to `some ticks` iff `s` is a valid Gregorian ISO-8601 timestamp (`0001..9999`, leap-year checked, `00:00:00..23:59:59`, `0..7` fractional digits, `'Z'`/`'z'` or signed `±HH:MM` within `±14:00`, UTC shift within `0001-01-01T00:00:00Z..9999-12-31T23:59:59.9999999Z`) and `ticks` is its exact 100ns tick count (preserving sub-millisecond precision); otherwise returns `none`. *(Open fork below: RFC 3339 `[Tt]` vs strict uppercase `'T'` only.)*
+2. **Canonical CLI/environment path validation (`cliPathRecord`):** Accepts `(allowTrailing, s)` iff `s` consists of an optional leading `'/'`, one or more non-empty slash-separated segments (none equal to `"."` or `".."`, none containing `'/'`, `'\\'`, or ASCII control characters `< 32` or `127`), an optional trailing `'/'` only when `allowTrailing = true`, and no leading or trailing ASCII whitespace. *(Open fork below: reject bare `"/"` fail-closed vs accept `"/"` when `allowTrailing = true`.)*
+3. **Closed safe TLA+ identifier validation (`tlaIdentRecord`):** Accepts `(allowEmpty, s)` iff `(allowEmpty = true ∨ s ≠ "")`, `s` has at most `128` characters, and every character is in `[A-Za-z0-9_.:/@-]`. This mathematically rules out `"`, `\`, `\n`, `\r`, and all ASCII control characters from emitted `TraceData.tla` string literals.
+4. **String ordinal compression (`ordinalCompressRecord`):** Maps any `List String` to the unique list of `(key, id)` pairs whose keys are strictly ascending in UTF-8 ordinal order (`String.<`), match the exact deduplicated set of input strings, and carry contiguous 1-based IDs `1..n` (preserving strict string order for TLA+ tie-break ordering).
+5. **Timestamp tick compression (`tickCompressRecord`):** Maps any `List Nat` to the unique list of `(tick, id)` pairs whose ticks are strictly ascending in numeric order (`Nat.<`), match the exact deduplicated set of input ticks, and carry contiguous 1-based IDs `1..n` (preserving strict timestamp order for TLA+ checkpoint monotonicity).
+6. **Assumed document version resolution (`assumedVersionRecord`):** Given chronological document history `(value, rawTicks, isDeleted, version)`, assumed `(aVal, aRawTicks, aIsDel)`, and `mismatchVer`: returns the version of the most recent entry matching `(aVal, aRawTicks, aIsDel)` exactly; if none exists and `aRawTicks % 10000 = 0` (millisecond-aligned), returns the version of the most recent entry matching `(aVal, rawTicks / 10000 = aRawTicks / 10000, aIsDel)`; otherwise returns `mismatchVer` (never applying millisecond fallback to sub-millisecond ticks).
+7. **TLC outcome evaluation (`tlcOutcomeRecord`):** Accepts `(expectFailure, exitCode, stdout)` iff:
+   - `none` → `exitCode = 0` and stdout contains `"Model checking completed. No error has been found."`
+   - `some "Deadlock"` → `exitCode = 11` and stdout contains `"Error: Deadlock reached."`
+   - `some "TraceReachedEnd"` → `exitCode = 13` and stdout contains `"Error: Temporal properties were violated."`
+   - `some inv` for `inv` in the closed 6-invariant set (`TraceTypeOK`, `NoUnauthorizedDisclosure`, `NoPartialBatchWrite`, `NoLostCommittedUpdate`, `CheckpointMonotonicity`, `NoSkippedDocumentAcrossTies`) → `exitCode = 12` and stdout contains `"Error: Invariant <inv> is violated."`
+   - Any other failure expectation tag → `false`.
+
+---
+
+## Step 2 Adequacy Summary (All 7 Deliverables)
+
+All obligations are proved in `RxDBVerifySpecification.Adequacy`, registered in `RxDBVerifySpecification.Required`, verified with zero `sorry` and standard Lean axioms only, and checked by `regula v0.19.1` (`standard-logical`, 10 modules, 1,200 constants, `pass`) and `lean-intent check` (`CodeAudit`, `Implementation`, `Required`, `Axioms`: 0 findings):
+
+| Deliverable | `O2` | `O2Run` | `O3` | `O4` | `O5` | `Verdicts` (`metBy = []`) | `OPair` + `WitnessVerdicts` | Refusal / Healthy / Attack Proofs |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `iso8601Deliverable` | Proved | Proved (choice) | Proved | Proved | `.eq` | `[false, false]` | All 4 `false` | `healthy_owed`, pos/neg models, `exists_unhealthy`, `refusal_implies_unhealthy`, `extraRefusal_attack`, `alwaysRefuse_attack` |
+| `cliPathDeliverable` | Proved | Proved (choice) | Proved | Proved | `.eq` | `[false, false, false]` | All 9 `false` | `healthy_owed`, pos/neg models, `exists_unhealthy`, `refusal_implies_unhealthy`, `extraRefusal_attack`, `alwaysRefuse_attack` |
+| `tlaIdentDeliverable` | Proved | Proved (choice) | Proved | Proved | `.eq` | `[false, false, false]` | All 9 `false` | `healthy_owed`, pos/neg models, `exists_unhealthy`, `refusal_implies_unhealthy`, `extraRefusal_attack`, `alwaysRefuse_attack`, `tlaIdent_no_injection`, `tlaIdent_spliceInjection_attacks` |
+| `ordinalCompressDeliverable` | Proved | Proved (choice) | Proved | Proved | `.eq` | `[false]` | `exact` & `full` all 4 `false`; `sorted` & `contiguous` `[false, true, true, true]` (expected for single-clause projection pairs) | `ordinalCompress_order_preserving` |
+| `tickCompressDeliverable` | Proved | Proved (choice) | Proved | Proved | `.eq` | `[false]` | `exact` & `full` all 4 `false`; `sorted` & `contiguous` `[false, true, true, true]` (expected for single-clause projection pairs) | `tickCompress_order_preserving` |
+| `assumedVersionDeliverable` | Proved | Proved (choice) | Proved | Proved | `.eq` | `[false, false, false, false]` | All 17 `false` | `assumedVersion_exact_priority`, `assumedVersion_no_subms_fallback` |
+| `tlcOutcomeDeliverable` | Proved | Proved (choice) | Proved | Proved | `.eq` | `[false, false]` | All 10 `false` | `healthy_owed`, pos/neg models, `exists_unhealthy`, `refusal_implies_unhealthy`, `extraRefusal_attack`, `alwaysRefuse_attack` |
+
+**Note on single-clause `WitnessVerdicts` for `ordinalCompress` / `tickCompress`:** Individually, `KeysSorted` and `ContiguousIds` are trivially satisfied by `fun _ => []` (hence `[false, true, true, true]` on those isolated clauses), while `ExactKeys` alone and the full record pair (`ordinalFullPair`, `tickFullPair`) refute all 4 trivial witnesses (`[false, false, false, false]`).
+
+---
+
+## Step 3 Independent Blind Formalization & Comparison
+
+### Isolation & Provenance Evidence (Paths 1–3)
+
+Before launching any blind session, the primary specification (`Healthy`, `Spec`, `Records`, `Adequacy`) was sealed locally at signed commit `7808d6a` (unpublished; `origin/main` stayed at `b383ad0`). Seven fresh, single-deliverable isolated sessions received only the owner words (`owner-words.md`), neutral external format definitions (`input-format.md`), the 7 type abbreviations (`types.lean`), and `LeanIntent/Record.lean` inline.
+
+- **Path 1 (Local files — closed with verified canary controls):** Each session ran under macOS `sandbox-exec` denying read access to the entire workspace, worktrees, and git metadata outside an isolated `/tmp` staging directory. Before the run, positive controls (without sandbox) verified both `cat` and the agent's in-process `read_file` returned a temporary canary token beside `Records.lean`; negative controls (under the exact sandbox profile used for the runs) verified both `cat` (`Operation not permitted`) and in-process `read_file` (`stat ...: operation not permitted`) were blocked. The temporary canary file was deleted afterward.
+- **Path 2 (Published copies — sealed locally, prior Python disclosed):** All Lean specification commits (`7808d6a`, `fbf4766`) remain local-only (`origin/main` is `b383ad0`). **Weakened-premise disclosure:** Prior Python reference code `scripts/validate_tla_traces.py` was already published on public `main` at `b383ad0` (2026-12-15), before the blind runs, and the comparison premise is therefore weakened to that extent with respect to prior published code, though zero Lean specification files were published.
+- **Path 3 (Provider tools — zero tool calls, honest caveat):** Clean settings denied shell, file write/edit, URL fetch, and MCP execution tools, and all 7 blind sessions completed in `num_turns = 1` with **zero tool calls** (`tools called: none`). **Honest caveats / trusted assumptions:** (a) the CLI binary still advertises static built-in web/MCP tool schemas in its prompt metadata even when denied via settings; (b) blind sessions used the same model family/provider (`gemini-4-neon-xhigh`) under the environment's single-model constraint, relying on provider cross-session statelessness.
+- **Zero elaboration edits:** All 7 blind `IntentRecord`s compiled verbatim in `RxDBVerifySpecification/BlindSecondModel.lean` (`lake build --wfail`) with **0 edits** to their Lean definitions or predicates.
+
+### Formal Bi-Directional Comparison Results (14/14 Proved, 0 Unproved)
+
+All 14 comparison theorems are proved in `RxDBVerifySpecification.Comparison` and registered in `RxDBVerifySpecification.Required`:
+
+| Deliverable | Forward (`Mine → Blind`) | Backward (`Blind → Mine`) | Verdict / Status |
+| :--- | :--- | :--- | :--- |
+| `iso8601Record` | `.separates` (`iso8601_forward_separates`) | `.separates` (`iso8601_backward_separates`) | **Fork for owner:** separated by `"2026-01-01t00:00:00Z"` (ours accepts RFC 3339 `[Tt]`; blind requires uppercase `'T'` only) |
+| `cliPathRecord` | `.separates` (`cliPath_forward_separates`) | `.separates` (`cliPath_backward_separates`) | **Fork for owner:** separated by `(allowTrailing := true, s := "/")` (ours rejects bare `"/"`; blind accepts `"/"` when trailing slash is allowed) |
+| `tlaIdentRecord` | `.implies` (`tlaIdent_implies_blind`) | `.implies` (`blind_implies_tlaIdent`) | **Exact bi-directional equivalence** (follows from intent) |
+| `ordinalCompressRecord` | `.implies` (`ordinalCompress_implies_blind`) | `.implies` (`blind_implies_ordinalCompress`) | **Exact bi-directional equivalence** (follows from intent) |
+| `tickCompressRecord` | `.implies` (`tickCompress_implies_blind`) | `.implies` (`blind_implies_tickCompress`) | **Exact bi-directional equivalence** (follows from intent) |
+| `assumedVersionRecord` | `.implies` (`assumedVersion_implies_blind`) | `.implies` (`blind_implies_assumedVersion`) | **Exact bi-directional equivalence** (follows from intent) |
+| `tlcOutcomeRecord` | `.implies` (`tlcOutcome_implies_blind`) | `.implies` (`blind_implies_tlcOutcome`) | **Exact bi-directional equivalence** (follows from intent) |
+
+---
+
+## External-Tool Measurements (Revision `fbf4766`)
+
+Measured on Apple Silicon macOS with `Lean 4.36.0` (`611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9`), `Lake 5.0.0`, `regula v0.19.1`, `lean-intent v0.8.0`, `no-comments v0.6.0`, `OpenJDK 17.0.21.1`, and `tla2tools-v1.7.4.jar` (`SHA-256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`):
+
+| Command | Result | Wall Time | Max RSS | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `no-comments check --bootstrap` (repo root) | **PASS** (`12 file(s), 0 comment(s), 0 line(s)`) | `1.96s` | `867 MiB` | Uses `--bootstrap` until `tools/rxdb-verify/comment-ratchet.json` lands on `origin/main` (2-PR adoption lifecycle). |
+| `lake build --wfail` (`tools/rxdb-verify`) | **PASS** (`6 jobs`) | `0.18s` | `58 MiB` | `RxDBVerifyCore` types-only root hub + `Types.lean`. |
+| `lake lint` (`tools/rxdb-verify`, `regula`) | **PASS** (`2 modules, 1 constant`) | `0.56s` | `567 MiB` | Exact `.regula-allow.json` `RG3010` hub entry for `RxDBVerifyCore -> RxDBVerifyCore.Types`. |
+| `lake build --wfail` (`tools/rxdb-verify/specification`) | **PASS** (`69 jobs`) | `0.20s` | `62 MiB` | All 10 specification modules compiled cleanly with `warningAsError = true`. |
+| `lake lint` (`tools/rxdb-verify/specification`, `regula`) | **PASS** (`10 modules, 1200 constants`) | `3.98s` | `2.09 GiB` | Exact `.regula-allow.json` `RG3010` hub entries for `RxDBVerifySpecification -> OwnersLog, Required`. |
+| `lake exe lean-intent/lean-intent check --parent ..` | **Expected Checkpoint 1 fail-closed** | `2.04s` | `842 MiB` | `0` findings in `CodeAudit`, `Implementation`, `Required`, `Execution`, `Axioms`; `19` expected `[CONFIRMATION]` findings (7 unconfirmed restatements, 2 unresolved forks, 10 unsettled consequences). |
+| `lake exe lean-intent/lean-intent render` (all 7) | **PASS** (`7/7`, `4,395` lines total) | `< 15s` | `< 1 GiB` | All 7 rendered cleanly and read back by Lean's parser/elaborator. |
+
+**Open unmeasured items (pending Checkpoint 2 implementation):**
+- `lean-intent check --parent .. --exclude-module RxDBVerifyCore --strict --no-awaiting --require-confirmation` (cannot run until owner confirmation is recorded and `RxDBVerifyCore` / `RxDBVerifyCLI` are implemented).
+- Live `rxdb-verify tla-trace` execution + `RXDB_REQUIRE_TLC_TRACE_VALIDATION=1 dotnet test` timing/RSS and `hard-to-vary` `FORMAL_PROOF` boundary-falsification probes (run in Checkpoint 2).
+
+---
+
+## Remaining Assumptions & Trust Boundaries
+
+1. **Plain-word glosses (`Deliverables.lean`) and this narrative:** Trusted, not proved; the rendered Lean terms beside each gloss are what Lean's kernel checks.
+2. **Thin IO shell (`RxDBVerifyCLI`) outside `RxDBVerifyCore`:** File system operations (`O_NOFOLLOW`, regular-file check, size cap, temporary directory cleanup), SHA-256 verification of `tla2tools.jar`, JSON parsing (`Lean.Data.Json`), and `java` subprocess execution sit outside the 7 pure functions; their trust boundary will be audited under `hard-to-vary` `FORMAL_PROOF` with isolated boundary-falsification probes in Checkpoint 2.
+3. **`no-comments --bootstrap` transition:** Until `tools/rxdb-verify/comment-ratchet.json` lands on `origin/main`, CI uses `bootstrap: true` (`require-zero: true`), switching cleanly to ratchet-diff mode automatically on subsequent PRs.
+
+---
+
+## Open Decisions Awaiting Owner Answer (Checkpoint 1)
+
+1. **Restatement confirmation:** Please confirm (in your own words, to be recorded verbatim into `OwnersLog.lean` via `lake exe lean-intent/lean-intent answer`) whether the system-contract restatement above and the rendered records at commit `fbf4766401b94b88432608ee90e0403a252fdd26` match your intent.
+2. **Fork 1 (`iso8601Record`, `accepts_lowercase_t_separator`):** Keep RFC 3339 case-insensitive `'T'`/`'t'` separator (recommended — preserves backward compatibility with existing `validate_tla_traces.py` and RFC 3339 traces) OR restrict to strict uppercase `'T'` only (matching .NET `DateTimeOffset.ToString("O")` and the Step 3 blind reading)?
+3. **Fork 2 (`cliPathRecord`, `rejects_bare_root_slash`):** Keep bare `"/"` rejected fail-closed even when `allowTrailing = true` (recommended — prevents passing filesystem root `/` as a trace/spec/jar directory argument) OR accept bare `"/"` when `allowTrailing = true` (the Step 3 blind reading)?

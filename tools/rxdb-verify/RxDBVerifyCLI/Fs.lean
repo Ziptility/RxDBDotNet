@@ -93,19 +93,20 @@ def readRegularNonSymlinkFile (path : System.FilePath) (label : String) (maxByte
 
 def assertNonSymlinkDir (path : System.FilePath) (label : String) :
     IO (Except String System.FilePath) := do
+  let norm := System.FilePath.mk (stripOneTrailingSlash path.toString)
   let metaRes : Except String IO.FS.Metadata ← try
-    pure (Except.ok (← path.symlinkMetadata))
+    pure (Except.ok (← norm.symlinkMetadata))
   catch e =>
-    pure (Except.error s!"{label} does not exist or cannot be stat'd: {path} ({e})")
+    pure (Except.error s!"{label} does not exist or cannot be stat'd: {norm} ({e})")
   match metaRes with
   | Except.error err => pure (Except.error err)
   | Except.ok st =>
     if st.type == .symlink then
-      pure (Except.error s!"{label} must not be a symlink: {path}")
+      pure (Except.error s!"{label} must not be a symlink: {norm}")
     else if st.type != .dir then
-      pure (Except.error s!"{label} must be a directory: {path}")
+      pure (Except.error s!"{label} must be a directory: {norm}")
     else
-      pure (Except.ok path)
+      pure (Except.ok norm)
 
 def nonEmptyEnv (name : String) : IO (Option String) := do
   match ← IO.getEnv name with

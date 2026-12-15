@@ -104,11 +104,6 @@ def optBool (fields : List (String × Json.Value)) (key label : String) (dflt : 
   | none => .ok dflt
   | some v => requireBool v label
 
-def dedupStrAcc (acc : List String) : List String → List String
-  | [] => acc.reverse
-  | x :: xs =>
-    if acc.contains x then dedupStrAcc acc xs else dedupStrAcc (x :: acc) xs
-
 def parseTopicsValue (v : Json.Value) (label : String) : Except String (List String) :=
   match v with
   | .null => .ok []
@@ -662,15 +657,13 @@ structure ReplayState where
   openUncommitted : Array (Option Nat)
   revEvents : List String
 
-def countVersionEvents : List ParsedEvent → Nat
-  | [] => 0
-  | ev :: rest =>
-    let bump := match ev with
-      | .pushCommit _ _ => 1
-      | .uncommittedTxCommit _ _ _ _ => 1
-      | .subscriptionBroadcast _ => 1
-      | _ => 0
-    bump + countVersionEvents rest
+def countVersionEvents (events : List ParsedEvent) : Nat :=
+  events.foldl (fun acc ev =>
+    match ev with
+    | .pushCommit _ _ => acc + 1
+    | .uncommittedTxCommit _ _ _ _ => acc + 1
+    | .subscriptionBroadcast _ => acc + 1
+    | _ => acc) 0
 
 def stepEvent (docMap : Array (String × Nat)) (tsMap : Array (Nat × Nat))
     (valMap : Array (String × Nat)) (mismatchVer : Nat)

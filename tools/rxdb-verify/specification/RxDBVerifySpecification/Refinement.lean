@@ -868,64 +868,337 @@ theorem isValidTlaIdent_meets :
     rfl
   · exact nomatch hp
 
-private theorem insertSortedStr_pairwise (x : String) {ys : List String}
-    (hy : ys.Pairwise (· < ·)) :
-    (RxDBVerifyCore.Compress.insertSortedStr x ys).Pairwise (· < ·) ∧
-    ∀ a, a ∈ RxDBVerifyCore.Compress.insertSortedStr x ys ↔ a = x ∨ a ∈ ys := by
-  induction ys with
-  | nil =>
-    exact ⟨List.pairwise_singleton _ _, fun a => by simp [RxDBVerifyCore.Compress.insertSortedStr]⟩
-  | cons y ys' ih =>
-    have ⟨hyHead, hyTail⟩ := List.pairwise_cons.mp hy
-    unfold RxDBVerifyCore.Compress.insertSortedStr
-    by_cases hlt : x < y
-    · simp only [hlt, ↓reduceIte]
-      refine ⟨List.pairwise_cons.mpr ⟨fun z hz => ?_, hy⟩, fun a => by simp⟩
-      rcases List.mem_cons.mp hz with rfl | hz'
-      · exact hlt
-      · exact Std.lt_trans hlt (hyHead z hz')
-    · simp only [hlt, ↓reduceIte]
-      by_cases heq : x = y
-      · subst heq
-        simp only [beq_self_eq_true, ↓reduceIte]
-        refine ⟨hy, fun a => ?_⟩
+private theorem pairwise_reverse_cons {α : Type} {lt : α → α → Prop} {acc : List α} {c : α}
+    (hacc : acc.reverse.Pairwise lt) (hlt : ∀ a ∈ acc, lt a c) :
+    (c :: acc).reverse.Pairwise lt := by
+  rw [List.reverse_cons]
+  exact List.pairwise_append.mpr ⟨hacc, List.pairwise_singleton lt c, fun a ha z hz => by
+    have hzEq : z = c := List.mem_singleton.mp hz
+    subst hzEq
+    exact hlt a (List.mem_reverse.mp ha)⟩
+
+private theorem mergeDedupGo_spec {α : Type} {lt : α → α → Prop} {ltb eqb : α → α → Bool}
+    (hltb : ∀ a b, ltb a b = true ↔ lt a b)
+    (heqb : ∀ a b, eqb a b = true ↔ a = b)
+    (hlt_trans : ∀ a b c, lt a b → lt b c → lt a c)
+    (hlt_trich : ∀ a b, lt a b ∨ a = b ∨ lt b a) :
+    (fuel : Nat) → (xs ys acc : List α) →
+    xs.Pairwise lt → ys.Pairwise lt → acc.reverse.Pairwise lt →
+    (∀ a ∈ acc, ∀ x ∈ xs, lt a x) →
+    (∀ a ∈ acc, ∀ y ∈ ys, lt a y) →
+    xs.length + ys.length ≤ fuel →
+    (RxDBVerifyCore.Compress.mergeDedupGo ltb eqb fuel xs ys acc).Pairwise lt ∧
+    ∀ z, z ∈ RxDBVerifyCore.Compress.mergeDedupGo ltb eqb fuel xs ys acc ↔ z ∈ acc ∨ z ∈ xs ∨ z ∈ ys
+  | _, [], ys, acc, _, hys, hacc, _, hacc_ys, _ => by
+    unfold RxDBVerifyCore.Compress.mergeDedupGo
+    rw [List.reverseAux_eq]
+    refine ⟨List.pairwise_append.mpr ⟨hacc, hys, fun a ha y hy => hacc_ys a (List.mem_reverse.mp ha) y hy⟩,
+      fun z => ?_⟩
+    simp only [List.mem_append, List.mem_reverse, List.not_mem_nil, false_or]
+  | _, x :: xs, [], acc, hxs, _, hacc, hacc_xs, _, _ => by
+    unfold RxDBVerifyCore.Compress.mergeDedupGo
+    rw [List.reverseAux_eq]
+    refine ⟨List.pairwise_append.mpr ⟨hacc, hxs, fun a ha u hu => hacc_xs a (List.mem_reverse.mp ha) u hu⟩,
+      fun z => ?_⟩
+    simp only [List.mem_append, List.mem_reverse, List.not_mem_nil, or_false]
+  | 0, x :: xs, y :: ys, _, _, _, _, _, _, hfuel => by
+    simp only [List.length_cons] at hfuel
+    omega
+  | fuel + 1, x :: xs, y :: ys, acc, hxs, hys, hacc, hacc_xs, hacc_ys, hfuel => by
+    have ⟨hxHead, hxTail⟩ := List.pairwise_cons.mp hxs
+    have ⟨hyHead, hyTail⟩ := List.pairwise_cons.mp hys
+    unfold RxDBVerifyCore.Compress.mergeDedupGo
+    cases hlt : ltb x y with
+    | true =>
+      simp only [↓reduceIte]
+      have hxy : lt x y := (hltb x y).mp hlt
+      have hacc' : (x :: acc).reverse.Pairwise lt :=
+        pairwise_reverse_cons hacc (fun a ha => hacc_xs a ha x List.mem_cons_self)
+      have hacc_xs' : ∀ a ∈ x :: acc, ∀ u ∈ xs, lt a u := by
+        intro a ha u hu
+        rcases List.mem_cons.mp ha with rfl | ha'
+        · exact hxHead u hu
+        · exact hacc_xs a ha' u (List.mem_cons_of_mem x hu)
+      have hacc_ys' : ∀ a ∈ x :: acc, ∀ v ∈ y :: ys, lt a v := by
+        intro a ha v hv
+        rcases List.mem_cons.mp ha with rfl | ha'
+        · rcases List.mem_cons.mp hv with rfl | hv'
+          · exact hxy
+          · exact hlt_trans a y v hxy (hyHead v hv')
+        · exact hacc_ys a ha' v hv
+      have hlen' : xs.length + (y :: ys).length ≤ fuel := by
+        simp only [List.length_cons] at hfuel ⊢
+        omega
+      have ⟨ihP, ihM⟩ := mergeDedupGo_spec hltb heqb hlt_trans hlt_trich
+        fuel xs (y :: ys) (x :: acc) hxTail hys hacc' hacc_xs' hacc_ys' hlen'
+      refine ⟨ihP, fun z => ?_⟩
+      rw [ihM z]
+      simp only [List.mem_cons]
+      constructor
+      · rintro ((rfl | ha) | hx | hy)
+        · exact Or.inr (Or.inl (Or.inl rfl))
+        · exact Or.inl ha
+        · exact Or.inr (Or.inl (Or.inr hx))
+        · exact Or.inr (Or.inr hy)
+      · rintro (ha | (rfl | hx) | hy)
+        · exact Or.inl (Or.inr ha)
+        · exact Or.inl (Or.inl rfl)
+        · exact Or.inr (Or.inl hx)
+        · exact Or.inr (Or.inr hy)
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      cases heq : eqb x y with
+      | true =>
+        simp only [↓reduceIte]
+        have hxy : x = y := (heqb x y).mp heq
+        subst hxy
+        have hacc' : (x :: acc).reverse.Pairwise lt :=
+          pairwise_reverse_cons hacc (fun a ha => hacc_xs a ha x List.mem_cons_self)
+        have hacc_xs' : ∀ a ∈ x :: acc, ∀ u ∈ xs, lt a u := by
+          intro a ha u hu
+          rcases List.mem_cons.mp ha with rfl | ha'
+          · exact hxHead u hu
+          · exact hacc_xs a ha' u (List.mem_cons_of_mem x hu)
+        have hacc_ys' : ∀ a ∈ x :: acc, ∀ v ∈ ys, lt a v := by
+          intro a ha v hv
+          rcases List.mem_cons.mp ha with rfl | ha'
+          · exact hyHead v hv
+          · exact hacc_ys a ha' v (List.mem_cons_of_mem x hv)
+        have hlen' : xs.length + ys.length ≤ fuel := by
+          simp only [List.length_cons] at hfuel
+          omega
+        have ⟨ihP, ihM⟩ := mergeDedupGo_spec hltb heqb hlt_trans hlt_trich
+          fuel xs ys (x :: acc) hxTail hyTail hacc' hacc_xs' hacc_ys' hlen'
+        refine ⟨ihP, fun z => ?_⟩
+        rw [ihM z]
+        simp only [List.mem_cons]
         constructor
-        · intro h; exact Or.inr h
-        · rintro (rfl | h)
-          · exact List.mem_cons_self
+        · rintro ((rfl | ha) | hx | hy)
+          · exact Or.inr (Or.inl (Or.inl rfl))
+          · exact Or.inl ha
+          · exact Or.inr (Or.inl (Or.inr hx))
+          · exact Or.inr (Or.inr (Or.inr hy))
+        · rintro (ha | (rfl | hx) | (rfl | hy))
+          · exact Or.inl (Or.inr ha)
+          · exact Or.inl (Or.inl rfl)
+          · exact Or.inr (Or.inl hx)
+          · exact Or.inl (Or.inl rfl)
+          · exact Or.inr (Or.inr hy)
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        have hnotLt : ¬ lt x y := fun h => by
+          have ht := (hltb x y).mpr h
+          rw [hlt] at ht
+          cases ht
+        have hne : x ≠ y := fun h => by
+          have ht := (heqb x y).mpr h
+          rw [heq] at ht
+          cases ht
+        have hyx : lt y x := by
+          rcases hlt_trich x y with h | h | h
+          · exact absurd h hnotLt
+          · exact absurd h hne
           · exact h
-      · have hne : (x == y) = false := beq_false_of_ne heq
-        simp only [hne, Bool.false_eq_true, ↓reduceIte]
-        have hyx : y < x := by
-          rcases Std.lt_trichotomy x y with h | h | h
-          · exact absurd h hlt
-          · exact absurd h heq
-          · exact h
-        obtain ⟨ihP, ihMem⟩ := ih hyTail
-        refine ⟨List.pairwise_cons.mpr ⟨fun z hz => ?_, ihP⟩, fun a => ?_⟩
-        · rcases (ihMem z).mp hz with rfl | hz'
-          · exact hyx
-          · exact hyHead z hz'
-        · simp only [List.mem_cons, ihMem]
-          constructor
-          · rintro (rfl | rfl | h)
-            · exact Or.inr (Or.inl rfl)
-            · exact Or.inl rfl
-            · exact Or.inr (Or.inr h)
-          · rintro (rfl | rfl | h)
-            · exact Or.inr (Or.inl rfl)
-            · exact Or.inl rfl
-            · exact Or.inr (Or.inr h)
+        have hacc' : (y :: acc).reverse.Pairwise lt :=
+          pairwise_reverse_cons hacc (fun a ha => hacc_ys a ha y List.mem_cons_self)
+        have hacc_xs' : ∀ a ∈ y :: acc, ∀ u ∈ x :: xs, lt a u := by
+          intro a ha u hu
+          rcases List.mem_cons.mp ha with rfl | ha'
+          · rcases List.mem_cons.mp hu with rfl | hu'
+            · exact hyx
+            · exact hlt_trans a x u hyx (hxHead u hu')
+          · exact hacc_xs a ha' u hu
+        have hacc_ys' : ∀ a ∈ y :: acc, ∀ v ∈ ys, lt a v := by
+          intro a ha v hv
+          rcases List.mem_cons.mp ha with rfl | ha'
+          · exact hyHead v hv
+          · exact hacc_ys a ha' v (List.mem_cons_of_mem y hv)
+        have hlen' : (x :: xs).length + ys.length ≤ fuel := by
+          simp only [List.length_cons] at hfuel ⊢
+          omega
+        have ⟨ihP, ihM⟩ := mergeDedupGo_spec hltb heqb hlt_trans hlt_trich
+          fuel (x :: xs) ys (y :: acc) hxs hyTail hacc' hacc_xs' hacc_ys' hlen'
+        refine ⟨ihP, fun z => ?_⟩
+        rw [ihM z]
+        simp only [List.mem_cons]
+        constructor
+        · rintro ((rfl | ha) | hx | hy)
+          · exact Or.inr (Or.inr (Or.inl rfl))
+          · exact Or.inl ha
+          · exact Or.inr (Or.inl hx)
+          · exact Or.inr (Or.inr (Or.inr hy))
+        · rintro (ha | hx | (rfl | hy))
+          · exact Or.inl (Or.inr ha)
+          · exact Or.inr (Or.inl hx)
+          · exact Or.inl (Or.inl rfl)
+          · exact Or.inr (Or.inr hy)
+
+private theorem mergePairsGo_spec {α : Type} {lt : α → α → Prop} {ltb eqb : α → α → Bool}
+    (hltb : ∀ a b, ltb a b = true ↔ lt a b)
+    (heqb : ∀ a b, eqb a b = true ↔ a = b)
+    (hlt_trans : ∀ a b c, lt a b → lt b c → lt a c)
+    (hlt_trich : ∀ a b, lt a b ∨ a = b ∨ lt b a) :
+    (runs acc : List (List α)) →
+    (∀ r ∈ runs, r.Pairwise lt) →
+    (∀ r ∈ acc, r.Pairwise lt) →
+    (RxDBVerifyCore.Compress.mergePairsGo ltb eqb runs acc).length = acc.length + (runs.length + 1) / 2 ∧
+    (∀ r ∈ RxDBVerifyCore.Compress.mergePairsGo ltb eqb runs acc, r.Pairwise lt) ∧
+    (∀ z, (∃ r ∈ RxDBVerifyCore.Compress.mergePairsGo ltb eqb runs acc, z ∈ r) ↔
+      (∃ r ∈ acc, z ∈ r) ∨ (∃ r ∈ runs, z ∈ r))
+  | [], acc, _, hacc => by
+    unfold RxDBVerifyCore.Compress.mergePairsGo
+    refine ⟨by simp, hacc, fun z => ?_⟩
+    simp
+  | [r], acc, hruns, hacc => by
+    unfold RxDBVerifyCore.Compress.mergePairsGo
+    refine ⟨by simp, ?_, fun z => ?_⟩
+    · intro r' hr'
+      rcases List.mem_cons.mp hr' with rfl | hr''
+      · exact hruns r' List.mem_cons_self
+      · exact hacc r' hr''
+    · simp only [List.mem_cons, List.not_mem_nil, or_false]
+      constructor
+      · rintro ⟨r', rfl | hmem, hz⟩
+        · exact Or.inr ⟨r', rfl, hz⟩
+        · exact Or.inl ⟨r', hmem, hz⟩
+      · rintro (⟨r', hmem, hz⟩ | ⟨r', rfl, hz⟩)
+        · exact ⟨r', Or.inr hmem, hz⟩
+        · exact ⟨r', Or.inl rfl, hz⟩
+  | r1 :: r2 :: rest, acc, hruns, hacc => by
+    have hr1 : r1.Pairwise lt := hruns r1 List.mem_cons_self
+    have hr2 : r2.Pairwise lt := hruns r2 (List.mem_cons_of_mem r1 List.mem_cons_self)
+    have hrest : ∀ r ∈ rest, r.Pairwise lt :=
+      fun r hr => hruns r (List.mem_cons_of_mem r1 (List.mem_cons_of_mem r2 hr))
+    have hm := mergeDedupGo_spec hltb heqb hlt_trans hlt_trich
+      (r1.length + r2.length) r1 r2 [] hr1 hr2 List.Pairwise.nil
+      (fun _ h => nomatch h) (fun _ h => nomatch h) (Nat.le_refl _)
+    have hacc' : ∀ r ∈ RxDBVerifyCore.Compress.mergeDedupGo ltb eqb (r1.length + r2.length) r1 r2 [] :: acc,
+        r.Pairwise lt := by
+      intro r hr
+      rcases List.mem_cons.mp hr with rfl | hr'
+      · exact hm.1
+      · exact hacc r hr'
+    have ⟨ihLen, ihP, ihM⟩ := mergePairsGo_spec hltb heqb hlt_trans hlt_trich
+      rest (RxDBVerifyCore.Compress.mergeDedupGo ltb eqb (r1.length + r2.length) r1 r2 [] :: acc)
+      hrest hacc'
+    unfold RxDBVerifyCore.Compress.mergePairsGo
+    refine ⟨?_, ihP, fun z => ?_⟩
+    · rw [ihLen]
+      simp only [List.length_cons]
+      omega
+    · rw [ihM z]
+      constructor
+      · rintro (⟨r, hr, hz⟩ | ⟨r, hr, hz⟩)
+        · rcases List.mem_cons.mp hr with rfl | hr'
+          · rcases (hm.2 z).mp hz with hnil | h1 | h2
+            · exact nomatch hnil
+            · exact Or.inr ⟨r1, List.mem_cons_self, h1⟩
+            · exact Or.inr ⟨r2, List.mem_cons_of_mem r1 List.mem_cons_self, h2⟩
+          · exact Or.inl ⟨r, hr', hz⟩
+        · exact Or.inr ⟨r, List.mem_cons_of_mem r1 (List.mem_cons_of_mem r2 hr), hz⟩
+      · rintro (⟨r, hr, hz⟩ | ⟨r, hr, hz⟩)
+        · exact Or.inl ⟨r, List.mem_cons_of_mem _ hr, hz⟩
+        · rcases List.mem_cons.mp hr with rfl | hr1'
+          · exact Or.inl ⟨_, List.mem_cons_self, (hm.2 z).mpr (Or.inr (Or.inl hz))⟩
+          · rcases List.mem_cons.mp hr1' with rfl | hr2'
+            · exact Or.inl ⟨_, List.mem_cons_self, (hm.2 z).mpr (Or.inr (Or.inr hz))⟩
+            · exact Or.inr ⟨r, hr2', hz⟩
+
+private theorem mergeAllGo_spec {α : Type} {lt : α → α → Prop} {ltb eqb : α → α → Bool}
+    (hltb : ∀ a b, ltb a b = true ↔ lt a b)
+    (heqb : ∀ a b, eqb a b = true ↔ a = b)
+    (hlt_trans : ∀ a b c, lt a b → lt b c → lt a c)
+    (hlt_trich : ∀ a b, lt a b ∨ a = b ∨ lt b a) :
+    (fuel : Nat) → (runs : List (List α)) →
+    (∀ r ∈ runs, r.Pairwise lt) →
+    runs.length ≤ fuel + 1 →
+    (RxDBVerifyCore.Compress.mergeAllGo ltb eqb fuel runs).Pairwise lt ∧
+    ∀ z, z ∈ RxDBVerifyCore.Compress.mergeAllGo ltb eqb fuel runs ↔ ∃ r ∈ runs, z ∈ r
+  | _, [], _, _ => by
+    unfold RxDBVerifyCore.Compress.mergeAllGo
+    exact ⟨List.Pairwise.nil, fun _ => by simp⟩
+  | _, [r], hruns, _ => by
+    unfold RxDBVerifyCore.Compress.mergeAllGo
+    exact ⟨hruns r List.mem_cons_self, fun _ => by simp⟩
+  | 0, r1 :: r2 :: rest, _, hlen => by
+    simp only [List.length_cons] at hlen
+    omega
+  | fuel + 1, r1 :: r2 :: rest, hruns, hlen => by
+    have ⟨hpLen, hpP, hpM⟩ := mergePairsGo_spec hltb heqb hlt_trans hlt_trich
+      (r1 :: r2 :: rest) [] hruns (fun _ h => nomatch h)
+    have hnextLen : (RxDBVerifyCore.Compress.mergePairsGo ltb eqb (r1 :: r2 :: rest) []).length ≤ fuel + 1 := by
+      rw [hpLen]
+      simp only [List.length_nil, List.length_cons] at hlen ⊢
+      omega
+    have ⟨ihP, ihM⟩ := mergeAllGo_spec hltb heqb hlt_trans hlt_trich
+      fuel (RxDBVerifyCore.Compress.mergePairsGo ltb eqb (r1 :: r2 :: rest) []) hpP hnextLen
+    unfold RxDBVerifyCore.Compress.mergeAllGo
+    refine ⟨ihP, fun z => ?_⟩
+    rw [ihM z, hpM z]
+    simp only [List.not_mem_nil, false_and, exists_false, false_or]
+
+private theorem toSingletonsGo_spec {α : Type} {lt : α → α → Prop} :
+    (xs : List α) → (acc : List (List α)) →
+    (∀ r ∈ acc, r.Pairwise lt) →
+    (∀ r ∈ RxDBVerifyCore.Compress.toSingletonsGo xs acc, r.Pairwise lt) ∧
+    (∀ z, (∃ r ∈ RxDBVerifyCore.Compress.toSingletonsGo xs acc, z ∈ r) ↔
+      (∃ r ∈ acc, z ∈ r) ∨ z ∈ xs)
+  | [], acc, hacc => by
+    unfold RxDBVerifyCore.Compress.toSingletonsGo
+    exact ⟨hacc, fun _ => by simp⟩
+  | x :: xs, acc, hacc => by
+    have hacc' : ∀ r ∈ [x] :: acc, r.Pairwise lt := by
+      intro r hr
+      rcases List.mem_cons.mp hr with rfl | hr'
+      · exact List.pairwise_singleton lt x
+      · exact hacc r hr'
+    have ⟨ihP, ihM⟩ := toSingletonsGo_spec (lt := lt) xs ([x] :: acc) hacc'
+    unfold RxDBVerifyCore.Compress.toSingletonsGo
+    refine ⟨ihP, fun z => ?_⟩
+    rw [ihM z]
+    simp only [List.mem_cons]
+    constructor
+    · rintro (⟨r, rfl | hmem, hz⟩ | hxs)
+      · exact Or.inr (Or.inl (List.mem_singleton.mp hz))
+      · exact Or.inl ⟨r, hmem, hz⟩
+      · exact Or.inr (Or.inr hxs)
+    · rintro (⟨r, hmem, hz⟩ | rfl | hxs)
+      · exact Or.inl ⟨r, Or.inr hmem, hz⟩
+      · exact Or.inl ⟨[z], Or.inl rfl, List.mem_singleton.mpr rfl⟩
+      · exact Or.inr hxs
+
+private theorem sortDedup_spec {α : Type} {lt : α → α → Prop} {ltb eqb : α → α → Bool}
+    (hltb : ∀ a b, ltb a b = true ↔ lt a b)
+    (heqb : ∀ a b, eqb a b = true ↔ a = b)
+    (hlt_trans : ∀ a b c, lt a b → lt b c → lt a c)
+    (hlt_trich : ∀ a b, lt a b ∨ a = b ∨ lt b a)
+    (xs : List α) :
+    (RxDBVerifyCore.Compress.sortDedup ltb eqb xs).Pairwise lt ∧
+    ∀ a, a ∈ xs ↔ a ∈ RxDBVerifyCore.Compress.sortDedup ltb eqb xs := by
+  have ⟨hsP, hsM⟩ := toSingletonsGo_spec (lt := lt) xs [] (fun _ h => nomatch h)
+  have ⟨hmP, hmM⟩ := mergeAllGo_spec hltb heqb hlt_trans hlt_trich
+    (RxDBVerifyCore.Compress.toSingletonsGo xs []).length
+    (RxDBVerifyCore.Compress.toSingletonsGo xs [])
+    hsP (Nat.le_succ _)
+  unfold RxDBVerifyCore.Compress.sortDedup
+  refine ⟨hmP, fun a => ?_⟩
+  rw [hmM a, hsM a]
+  simp only [List.not_mem_nil, false_and, exists_false, false_or]
+
+private theorem zipIndexGo_eq {α : Type} (ys : List α) (n : Nat) (acc : List (α × Nat)) :
+    RxDBVerifyCore.Compress.zipIndexGo n ys acc = acc.reverse ++ ys.zip (List.range' n ys.length) := by
+  induction ys generalizing n acc with
+  | nil => simp [RxDBVerifyCore.Compress.zipIndexGo]
+  | cons y ys' ih =>
+    simp [RxDBVerifyCore.Compress.zipIndexGo, List.range'_succ, ih]
 
 private theorem sortDedupStr_spec (xs : List String) :
     (RxDBVerifyCore.Compress.sortDedupStr xs).Pairwise (· < ·) ∧
-    ∀ a, a ∈ xs ↔ a ∈ RxDBVerifyCore.Compress.sortDedupStr xs := by
-  induction xs with
-  | nil => exact ⟨List.Pairwise.nil, fun _ => Iff.rfl⟩
-  | cons x xs' ih =>
-    obtain ⟨hP, hM⟩ := insertSortedStr_pairwise x ih.1
-    refine ⟨hP, fun a => ?_⟩
-    simp only [RxDBVerifyCore.Compress.sortDedupStr, List.mem_cons, hM, ih.2]
+    ∀ a, a ∈ xs ↔ a ∈ RxDBVerifyCore.Compress.sortDedupStr xs :=
+  sortDedup_spec (lt := (· < ·))
+    (fun a b => decide_eq_true_iff (p := a < b))
+    (fun _ _ => beq_iff_eq)
+    (fun _ _ _ => Std.lt_trans) Std.lt_trichotomy xs
 
 private theorem map_fst_zip_range'_ref {α : Type} (ys : List α) (start : Nat) :
     (ys.zip (List.range' start ys.length)).map Prod.fst = ys := by
@@ -952,70 +1225,23 @@ theorem compressOrdinals_meets :
   rcases hp with rfl | rfl | rfl
   · intro xs
     unfold KeysSortedStr RxDBVerifyCore.Compress.compressOrdinals
-    rw [map_fst_zip_range'_ref]
+    rw [zipIndexGo_eq, List.reverse_nil, List.nil_append, map_fst_zip_range'_ref]
     exact (sortDedupStr_spec xs).1
   · intro xs x
     unfold RxDBVerifyCore.Compress.compressOrdinals
-    rw [map_fst_zip_range'_ref]
+    rw [zipIndexGo_eq, List.reverse_nil, List.nil_append, map_fst_zip_range'_ref]
     exact (sortDedupStr_spec xs).2 x
   · intro xs
     unfold ContiguousIdsStr RxDBVerifyCore.Compress.compressOrdinals
-    rw [map_snd_zip_range'_ref, length_zip_range'_ref]
-
-private theorem insertSortedNat_pairwise (x : Nat) {ys : List Nat}
-    (hy : ys.Pairwise (· < ·)) :
-    (RxDBVerifyCore.Compress.insertSortedNat x ys).Pairwise (· < ·) ∧
-    ∀ a, a ∈ RxDBVerifyCore.Compress.insertSortedNat x ys ↔ a = x ∨ a ∈ ys := by
-  induction ys with
-  | nil =>
-    exact ⟨List.pairwise_singleton _ _, fun a => by simp [RxDBVerifyCore.Compress.insertSortedNat]⟩
-  | cons y ys' ih =>
-    have ⟨hyHead, hyTail⟩ := List.pairwise_cons.mp hy
-    unfold RxDBVerifyCore.Compress.insertSortedNat
-    by_cases hlt : x < y
-    · simp only [hlt, ↓reduceIte]
-      refine ⟨List.pairwise_cons.mpr ⟨fun z hz => ?_, hy⟩, fun a => by simp⟩
-      rcases List.mem_cons.mp hz with rfl | hz'
-      · exact hlt
-      · exact Nat.lt_trans hlt (hyHead z hz')
-    · simp only [hlt, ↓reduceIte]
-      by_cases heq : x = y
-      · subst heq
-        simp only [beq_self_eq_true, ↓reduceIte]
-        refine ⟨hy, fun a => ?_⟩
-        constructor
-        · intro h; exact Or.inr h
-        · rintro (rfl | h)
-          · exact List.mem_cons_self
-          · exact h
-      · have hne : (x == y) = false := beq_false_of_ne heq
-        simp only [hne, Bool.false_eq_true, ↓reduceIte]
-        have hyx : y < x := by omega
-        obtain ⟨ihP, ihMem⟩ := ih hyTail
-        refine ⟨List.pairwise_cons.mpr ⟨fun z hz => ?_, ihP⟩, fun a => ?_⟩
-        · rcases (ihMem z).mp hz with rfl | hz'
-          · exact hyx
-          · exact hyHead z hz'
-        · simp only [List.mem_cons, ihMem]
-          constructor
-          · rintro (rfl | rfl | h)
-            · exact Or.inr (Or.inl rfl)
-            · exact Or.inl rfl
-            · exact Or.inr (Or.inr h)
-          · rintro (rfl | rfl | h)
-            · exact Or.inr (Or.inl rfl)
-            · exact Or.inl rfl
-            · exact Or.inr (Or.inr h)
+    rw [zipIndexGo_eq, List.reverse_nil, List.nil_append, map_snd_zip_range'_ref, length_zip_range'_ref]
 
 private theorem sortDedupNat_spec (xs : List Nat) :
     (RxDBVerifyCore.Compress.sortDedupNat xs).Pairwise (· < ·) ∧
-    ∀ a, a ∈ xs ↔ a ∈ RxDBVerifyCore.Compress.sortDedupNat xs := by
-  induction xs with
-  | nil => exact ⟨List.Pairwise.nil, fun _ => Iff.rfl⟩
-  | cons x xs' ih =>
-    obtain ⟨hP, hM⟩ := insertSortedNat_pairwise x ih.1
-    refine ⟨hP, fun a => ?_⟩
-    simp only [RxDBVerifyCore.Compress.sortDedupNat, List.mem_cons, hM, ih.2]
+    ∀ a, a ∈ xs ↔ a ∈ RxDBVerifyCore.Compress.sortDedupNat xs :=
+  sortDedup_spec (lt := (· < ·))
+    (fun a b => decide_eq_true_iff (p := a < b))
+    (fun _ _ => beq_iff_eq)
+    (fun _ _ _ => Nat.lt_trans) Nat.lt_trichotomy xs
 
 theorem compressTicks_meets :
     tickCompressRecord.Meets RxDBVerifyCore.Compress.compressTicks := by
@@ -1024,15 +1250,15 @@ theorem compressTicks_meets :
   rcases hp with rfl | rfl | rfl
   · intro xs
     unfold KeysSortedNat RxDBVerifyCore.Compress.compressTicks
-    rw [map_fst_zip_range'_ref]
+    rw [zipIndexGo_eq, List.reverse_nil, List.nil_append, map_fst_zip_range'_ref]
     exact (sortDedupNat_spec xs).1
   · intro xs x
     unfold RxDBVerifyCore.Compress.compressTicks
-    rw [map_fst_zip_range'_ref]
+    rw [zipIndexGo_eq, List.reverse_nil, List.nil_append, map_fst_zip_range'_ref]
     exact (sortDedupNat_spec xs).2 x
   · intro xs
     unfold ContiguousIdsNat RxDBVerifyCore.Compress.compressTicks
-    rw [map_snd_zip_range'_ref, length_zip_range'_ref]
+    rw [zipIndexGo_eq, List.reverse_nil, List.nil_append, map_snd_zip_range'_ref, length_zip_range'_ref]
 
 private theorem core_exactMatch_eq (v t : Nat) (d : Bool) :
     RxDBVerifyCore.AssumedVersion.exactMatch v t d = exactHistoryMatch v t d := rfl

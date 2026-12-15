@@ -148,7 +148,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tools/rxdb-verify/.lake
-          key: rxdb-verify-${{ runner.os }}-${{ hashFiles('tools/rxdb-verify/lean-toolchain', 'tools/rxdb-verify/lakefile.toml', 'tools/rxdb-verify/lake-manifest.json', 'tools/rxdb-verify/RxDBVerifyCore/**', 'tools/rxdb-verify/RxDBVerifyCLI/**', 'tools/rxdb-verify/RxDBVerifyCLI.lean') }}
+          key: rxdb-verify-${{ runner.os }}-${{ hashFiles('tools/rxdb-verify/lean-toolchain', 'tools/rxdb-verify/lake-manifest.json') }}-${{ hashFiles('tools/rxdb-verify/lakefile.toml', 'tools/rxdb-verify/RxDBVerifyCore.lean', 'tools/rxdb-verify/RxDBVerifyCore/**', 'tools/rxdb-verify/RxDBVerifyCLI/**', 'tools/rxdb-verify/RxDBVerifyCLI.lean') }}
           restore-keys: |
             rxdb-verify-${{ runner.os }}-${{ hashFiles('tools/rxdb-verify/lean-toolchain', 'tools/rxdb-verify/lake-manifest.json') }}-
 
@@ -299,7 +299,7 @@ jobs:
           path: |
             tools/rxdb-verify/.lake
             tools/rxdb-verify/specification/.lake
-          key: rxdb-verify-full-${{ runner.os }}-${{ hashFiles('tools/rxdb-verify/lean-toolchain', 'tools/rxdb-verify/lakefile.toml', 'tools/rxdb-verify/lake-manifest.json', 'tools/rxdb-verify/specification/lakefile.toml', 'tools/rxdb-verify/specification/lake-manifest.json') }}
+          key: rxdb-verify-full-${{ runner.os }}-${{ hashFiles('tools/rxdb-verify/lean-toolchain', 'tools/rxdb-verify/lakefile.toml', 'tools/rxdb-verify/lake-manifest.json', 'tools/rxdb-verify/specification/lean-toolchain', 'tools/rxdb-verify/specification/lakefile.toml', 'tools/rxdb-verify/specification/lake-manifest.json') }}
 
       - name: Build and verify Lean rxdb-verify core, CLI, and isolated specification
         run: |

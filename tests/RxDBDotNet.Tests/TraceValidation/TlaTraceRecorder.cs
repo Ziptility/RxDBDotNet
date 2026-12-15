@@ -906,7 +906,7 @@ internal static class TlaTraceValidatorRunner
             $"TLC trace validation failed for {ndjsonPath} (expectFailure={expectFailure ?? "PASS"}):\nSTDOUT:\n{tlcResult.StdOut}\nSTDERR:\n{tlcResult.StdErr}");
     }
 
-    private static string FindRepoRoot()
+    internal static string FindRepoRoot()
     {
         var current = new DirectoryInfo(AppContext.BaseDirectory);
         while (current is not null)
@@ -925,7 +925,7 @@ internal static class TlaTraceValidatorRunner
             "Unable to locate repository root containing tools/rxdb-verify/lakefile.toml and formal/replication-protocol/TraceValidation.tla.");
     }
 
-    private static async Task<string> ResolveVerifierBinaryAsync(string repoRoot, CancellationToken cancellationToken)
+    internal static async Task<string> ResolveVerifierBinaryAsync(string repoRoot, CancellationToken cancellationToken)
     {
         var explicitBin = Environment.GetEnvironmentVariable("RXDB_VERIFY_BIN");
         if (!string.IsNullOrWhiteSpace(explicitBin))
@@ -1011,7 +1011,7 @@ internal static class TlaTraceValidatorRunner
         return null;
     }
 
-    private static string? TryResolveCachedTlaJar()
+    internal static string? TryResolveCachedTlaJar()
     {
         return ResolveCachedTlaJarPath(
             Environment.GetEnvironmentVariable("TLA2TOOLS_CACHE"),
@@ -1046,7 +1046,7 @@ internal static class TlaTraceValidatorRunner
         return null;
     }
 
-    private static bool HasExecutableOnPath(string name)
+    internal static bool HasExecutableOnPath(string name)
     {
         var pathEnv = Environment.GetEnvironmentVariable("PATH");
         if (string.IsNullOrWhiteSpace(pathEnv))
@@ -1071,11 +1071,12 @@ internal static class TlaTraceValidatorRunner
         return false;
     }
 
-    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunProcessAsync(
+    internal static async Task<(int ExitCode, string StdOut, string StdErr)> RunProcessAsync(
         string fileName,
         IReadOnlyList<string> arguments,
         string workingDirectory,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, string?>? environmentOverrides = null)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -1086,6 +1087,21 @@ internal static class TlaTraceValidatorRunner
             UseShellExecute = false,
             CreateNoWindow = true,
         };
+
+        if (environmentOverrides is not null)
+        {
+            foreach (var (key, value) in environmentOverrides)
+            {
+                if (value is null)
+                {
+                    startInfo.Environment.Remove(key);
+                }
+                else
+                {
+                    startInfo.Environment[key] = value;
+                }
+            }
+        }
 
         foreach (var arg in arguments)
         {

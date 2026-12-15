@@ -82,12 +82,15 @@ def parseTlaTraceArgsGo (positionalOnly : Bool) (opts : TlaTraceOpts) :
     else
       parseTlaTraceArgsGo false { opts with traces := arg :: opts.traces } rest
 
-def validateTracePaths : List String → Except String (List System.FilePath)
-  | [] => .ok []
+def validateTracePathsGo (acc : List System.FilePath) :
+    List String → Except String (List System.FilePath)
+  | [] => .ok acc.reverse
   | raw :: rest => do
     let p ← Fs.validatePathArg false raw "trace file"
-    let tail ← validateTracePaths rest
-    .ok (p :: tail)
+    validateTracePathsGo (p :: acc) rest
+
+def validateTracePaths (raws : List String) : Except String (List System.FilePath) :=
+  validateTracePathsGo [] raws
 
 def processTraces (specDir : System.FilePath) (tlaJar? : Option System.FilePath)
     (translateOnly : Bool) (expectFailure : Option String) :
@@ -131,6 +134,18 @@ def processTraces (specDir : System.FilePath) (tlaJar? : Option System.FilePath)
                 IO.println s!"  [PASS] {label}"
                 processTraces specDir tlaJar? translateOnly expectFailure rest
 
+def validateExpectFailure (translateOnly : Bool) (expectFailure : Option String) :
+    Except String Unit :=
+  match expectFailure with
+  | none => .ok ()
+  | some tag =>
+    if translateOnly then
+      .error "--expect-failure cannot be combined with --translate-only"
+    else if !validExpectedFailures.contains tag then
+      .error s!"Unsupported --expect-failure value {tag.quote}"
+    else
+      .ok ()
+
 def runTlaTrace (rawArgs : List String) : IO UInt32 := do
   match parseTlaTraceArgsGo false {} rawArgs with
   | .error err =>
@@ -144,39 +159,11 @@ def runTlaTrace (rawArgs : List String) : IO UInt32 := do
       IO.eprintln "trace-validation-error: at least one NDJSON trace file is required"
       pure 2
     else
-      match opts.expectFailure with
-      | some tag =>
-        if opts.translateOnly then
-          IO.eprintln "trace-validation-error: --expect-failure cannot be combined with --translate-only"
-          pure 2
-        else if !validExpectedFailures.contains tag then
-          IO.eprintln s!"trace-validation-error: Unsupported --expect-failure value {tag.quote}"
-          pure 2
-        else
-          let specRaw := opts.specDir.getD "formal/replication-protocol"
-          let specLabel := if opts.specDir.isSome then "--spec-dir" else "default spec directory"
-          match Fs.validatePathArg true specRaw specLabel with
-          | .error err =>
-            IO.eprintln s!"trace-validation-error: {err}"
-            pure 2
-          | .ok specPath =>
-            match ← Fs.assertNonSymlinkDir specPath specLabel with
-            | .error err =>
-              IO.eprintln s!"trace-validation-error: {err}"
-              pure 2
-            | .ok verifiedSpecDir =>
-              match ← Fs.resolveAndVerifyTlaJar opts.tlaJar with
-              | .error err =>
-                IO.eprintln s!"trace-validation-error: {err}"
-                pure 2
-              | .ok jarAbs =>
-                match validateTracePaths opts.traces with
-                | .error err =>
-                  IO.eprintln s!"trace-validation-error: {err}"
-                  pure 2
-                | .ok tracePaths =>
-                  processTraces verifiedSpecDir (some jarAbs) false (some tag) tracePaths
-      | none =>
+      match validateExpectFailure opts.translateOnly opts.expectFailure with
+      | .error err =>
+        IO.eprintln s!"trace-validation-error: {err}"
+        pure 2
+      | .ok () =>
         let specRaw := opts.specDir.getD "formal/replication-protocol"
         let specLabel := if opts.specDir.isSome then "--spec-dir" else "default spec directory"
         match Fs.validatePathArg true specRaw specLabel with
@@ -190,13 +177,8 @@ def runTlaTrace (rawArgs : List String) : IO UInt32 := do
             pure 2
           | .ok verifiedSpecDir =>
             let jarRes : Except String (Option System.FilePath) ←
-              if opts.translateOnly then
-                match opts.tlaJar with
-                | some _ =>
-                  match ← Fs.resolveAndVerifyTlaJar opts.tlaJar with
-                  | Except.error e => pure (Except.error e)
-                  | Except.ok p => pure (Except.ok (some p))
-                | none => pure (Except.ok none)
+              if opts.translateOnly && opts.tlaJar.isNone then
+                pure (Except.ok none)
               else
                 match ← Fs.resolveAndVerifyTlaJar opts.tlaJar with
                 | Except.error e => pure (Except.error e)
@@ -211,7 +193,7 @@ def runTlaTrace (rawArgs : List String) : IO UInt32 := do
                 IO.eprintln s!"trace-validation-error: {err}"
                 pure 2
               | .ok tracePaths =>
-                processTraces verifiedSpecDir jar? opts.translateOnly none tracePaths
+                processTraces verifiedSpecDir jar? opts.translateOnly opts.expectFailure tracePaths
 
 end RxDBVerifyCLI
 

@@ -362,6 +362,7 @@ class CheckTlaScriptTests(unittest.TestCase):
             java_tmp = Path(java_tmp_str)
             self.assertEqual(str(call["tmpdir_env"]), java_tmp_str)
             self.assertEqual(java_tmp.parent, meta_dir.parent)
+            self.assertEqual(meta_dir.parent.parent.resolve(), self.tmp_work.resolve())
             self.assertNotEqual(java_tmp.resolve(), self.tmp_work.resolve())
             self.assertNotIn(java_tmp, seen_java_tmps)
             seen_java_tmps.add(java_tmp)
@@ -373,6 +374,7 @@ class CheckTlaScriptTests(unittest.TestCase):
             self.assertFalse(java_tmp.exists(), f"isolated java.io.tmpdir was not cleaned up: {java_tmp}")
         for meta_parent in meta_parents:
             self.assertFalse(meta_parent.exists(), f"TMP_META_ROOT was not cleaned up: {meta_parent}")
+        self.assertEqual(list(self.tmp_work.iterdir()), [])
 
         after_entries = sorted(p.relative_to(self.repo).as_posix() for p in self.repo.rglob("*"))
         self.assertEqual(before_entries, after_entries)
@@ -1023,8 +1025,9 @@ class CheckTlaScriptTests(unittest.TestCase):
 
         res = self._run_script(env)
         self.assertNotEqual(res.returncode, 0)
-        self.assertIn("failed to create isolated Java temp directory", res.stderr)
+        self.assertIn(f"failed to create isolated Java temp directory {self.tmp_work}/check_tla.", res.stderr)
         self.assertEqual(self._read_jsonl(java_log), [])
+        self.assertEqual(list(self.tmp_work.iterdir()), [])
 
 
 if __name__ == "__main__":

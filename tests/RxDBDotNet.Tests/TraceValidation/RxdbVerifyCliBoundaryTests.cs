@@ -759,6 +759,7 @@ public sealed class RxdbVerifyCliBoundaryTests
             var existedAsRealDir = parts[3];
             var flagBeforeMain = parts[4];
 
+            AssertWorkDirResidedUnderSharedTmpDir(workDir, sharedTmpDir, workspace.RootPath);
             javaTmpDir.Should().NotBeNullOrEmpty("TLC java invocation must pass -Djava.io.tmpdir=<isolated-dir>");
             flagBeforeMain.Should().Be("1", "-Djava.io.tmpdir must be passed as a JVM option before tlc2.TLC");
             existedAsRealDir.Should().Be("1", "the isolated java.io.tmpdir directory must already exist as a non-symlink directory before java starts");
@@ -771,6 +772,75 @@ public sealed class RxdbVerifyCliBoundaryTests
         }
 
         Directory.GetFileSystemEntries(sharedTmpDir).Should().BeEmpty("shared TMPDIR must have zero leftover temporary directories or extracted TLA+ modules");
+    }
+
+    [Theory]
+    [InlineData("nonexistent")]
+    [InlineData("regular-file")]
+    public async Task TlcRunner_ShouldFailClosedWithExit2WhenTempDirCreationFails(string tmpDirKind)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var tlaJar = RequireOrSkipTlaJar(requireJava: false);
+        if (tlaJar is null)
+        {
+            return;
+        }
+
+        using var workspace = new TempWorkspace();
+        var fakeBinDir = Path.Combine(workspace.RootPath, "fake-java-bin");
+        Directory.CreateDirectory(fakeBinDir);
+
+        var logPath = Path.Combine(workspace.RootPath, "java-invocations.log");
+        var fakeJavaPath = Path.Combine(fakeBinDir, "java");
+        const string fakeJavaScript =
+            "#!/bin/sh\n" +
+            "printf 'invoked\\n' >> \"$RXDB_FAKE_JAVA_LOG\"\n" +
+            "exit 0\n";
+        await File.WriteAllTextAsync(fakeJavaPath, fakeJavaScript, Utf8NoBom);
+        File.SetUnixFileMode(
+            fakeJavaPath,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+
+        const string sentinelFileContent = "not-a-directory\n";
+        var unusableTmpDir = tmpDirKind switch
+        {
+            "nonexistent" => Path.Combine(workspace.RootPath, "missing-tmpdir"),
+            "regular-file" => await workspace.WriteTextFileAsync("tmpdir-as-file", sentinelFileContent),
+            _ => throw new ArgumentOutOfRangeException(nameof(tmpDirKind), tmpDirKind, "Unsupported TMPDIR test case."),
+        };
+
+        var tracePath = await workspace.WriteTextFileAsync("valid.ndjson", ValidTraceNdjson);
+        var env = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["PATH"] = fakeBinDir,
+            ["TMPDIR"] = unusableTmpDir,
+            ["RXDB_FAKE_JAVA_LOG"] = logPath,
+        };
+
+        var result = await RunCliAsync(
+            ["tla-trace", "--spec-dir", GetRealSpecDir(), "--tla-jar", tlaJar, tracePath],
+            env);
+
+        result.ExitCode.Should().Be(2);
+        result.StdErr.Should().Contain("trace-validation-error: Failed to create temporary directory");
+        File.Exists(logPath).Should().BeFalse("java must not be invoked when temporary work directory creation fails");
+        Directory.GetDirectories(workspace.RootPath).Should().Equal(fakeBinDir);
+
+        if (string.Equals(tmpDirKind, "nonexistent", StringComparison.Ordinal))
+        {
+            Directory.Exists(unusableTmpDir).Should().BeFalse("failed temp directory creation must not create missing TMPDIR");
+        }
+        else
+        {
+            File.Exists(unusableTmpDir).Should().BeTrue("failed temp directory creation must not delete an existing regular file at TMPDIR");
+            (await File.ReadAllTextAsync(unusableTmpDir)).Should().Be(sentinelFileContent);
+        }
     }
 
     [Fact]
@@ -834,14 +904,33 @@ public sealed class RxdbVerifyCliBoundaryTests
             }
 
             traceValidationDir.Should().NotBeNullOrEmpty($"TLC output must record parsed TraceValidation.tla:\n{result.StdErr}");
+            AssertWorkDirResidedUnderSharedTmpDir(traceValidationDir!, sharedTmpDir, workspace.RootPath);
             naturalsDir.Should().NotBeNullOrEmpty($"TLC output must record parsed Naturals.tla:\n{result.StdErr}");
             naturalsDir.Should().Be(
                 Path.Combine(traceValidationDir!, "tmp"),
                 $"Naturals.tla must be extracted into the per-invocation isolated tmp directory, not shared java.io.tmpdir:\n{result.StdErr}");
             seenNaturalsDirs.Add(naturalsDir!).Should().BeTrue("concurrent TLC invocations must extract standard modules into distinct directories");
+            Directory.Exists(naturalsDir!).Should().BeFalse("isolated java.io.tmpdir must be cleaned up after TLC exits");
+            Directory.Exists(traceValidationDir!).Should().BeFalse("temporary TLC workDir must be cleaned up after TLC exits");
         }
 
         Directory.GetFileSystemEntries(sharedTmpDir).Should().BeEmpty("all per-invocation workDirs and extracted standard modules must be cleaned up");
+    }
+
+    private static void AssertWorkDirResidedUnderSharedTmpDir(
+        string workDir,
+        string sharedTmpDir,
+        string workspaceRootPath)
+    {
+        var parentDir = Path.GetDirectoryName(workDir);
+        parentDir.Should().NotBeNullOrEmpty("temporary TLC workDir must have a parent directory");
+        Directory.Exists(parentDir).Should().BeTrue("configured TMPDIR parent directory must still exist");
+        Path.GetFileName(parentDir).Should().Be(
+            Path.GetFileName(sharedTmpDir),
+            "temporary TLC workDir must be created directly under configured TMPDIR");
+        Path.GetFileName(Path.GetDirectoryName(parentDir)).Should().Be(
+            Path.GetFileName(workspaceRootPath),
+            "temporary TLC workDir must reside under this test's isolated workspace TMPDIR");
     }
 
     private static string GetRealSpecDir()

@@ -2,8 +2,8 @@
 
 ## Revision & Status
 
-- **Status:** **CHECKPOINT 1 — AWAITING OWNER CONFIRMATION** (zero Lean implementation code exists in `RxDBVerifyCore` or `RxDBVerifyCLI`; all 7 deliverables carry `AwaitingImplementation`).
-- **Specification revision commit:** `fbf4766401b94b88432608ee90e0403a252fdd26` (local branch `swarm/feat-144-lean-trace-validator`; `origin/main` remains `b383ad06ec402c07ffb9ae44923c9d8a4a32e1a7`, unpublished).
+- **Status:** **CONFIRMED BY OWNER (2026-12-15)** — ready for Checkpoint 2 implementation (`RxDBVerifyCore` + `Meets` proofs + `RxDBVerifyCLI` + `hard-to-vary` `FORMAL_PROOF` TCB audit).
+- **Specification revision commit:** `fbf4766401b94b88432608ee90e0403a252fdd26` (owner confirmation recorded in `RxDBVerifySpecification.OwnersLog` via `lake exe lean-intent/lean-intent answer`, passing `lean-intent check --parent .. --require-confirmation` with `confirmed_answers=9`).
 - **Declared specification package:** `rxdb_verify_specification` (`tools/rxdb-verify/specification/`, Lean `v4.36.0`, `lean-intent v0.8.0`, `regula v0.19.1`, `lean-no-comments v0.6.0`).
 - **Declared deliverables (all 7 in `RxDBVerifySpecification.Deliverables`):**
   1. `iso8601Deliverable` (`RxDBVerifySpecification.Records.iso8601Record`)
@@ -13,7 +13,7 @@
   5. `tickCompressDeliverable` (`RxDBVerifySpecification.Records.tickCompressRecord`)
   6. `assumedVersionDeliverable` (`RxDBVerifySpecification.Records.assumedVersionRecord`)
   7. `tlcOutcomeDeliverable` (`RxDBVerifySpecification.Records.tlcOutcomeRecord`)
-- **In-Lean `OwnersLog` (`RxDBVerifySpecification.OwnersLog`):** Contains only `owners-1` declaring `project rxdb-verify`, `principal richard`. Zero synthetic owner answers exist; every `Explanation.restatement` is `.unconfirmed`.
+- **In-Lean `OwnersLog` (`RxDBVerifySpecification.OwnersLog`):** Contains `owners-1` (`project rxdb-verify`, `principal richard`) plus 9 verbatim owner answers (`confirm-*-1`, 2026-12-15, `"proceed per your recommendations. and yes i confirm."`): 7 restatement confirmations and 2 fork confirmations (`accepts_lowercase_t_separator` and `rejects_bare_root_slash`). Verified by `lean-intent check --parent .. --require-confirmation` (`confirmed_answers=9`, 0 findings).
 
 ---
 
@@ -119,8 +119,9 @@ Measured on Apple Silicon macOS with `Lean 4.36.0` (`611c117bfaf7b7ae1cfcf246ce6
 
 ---
 
-## Open Decisions Awaiting Owner Answer (Checkpoint 1)
+## Recorded Owner Confirmation & Fork Decisions (2026-12-15)
 
-1. **Restatement confirmation:** Please confirm (in your own words, to be recorded verbatim into `OwnersLog.lean` via `lake exe lean-intent/lean-intent answer`) whether the system-contract restatement above and the rendered records at commit `fbf4766401b94b88432608ee90e0403a252fdd26` match your intent.
-2. **Fork 1 (`iso8601Record`, `accepts_lowercase_t_separator`):** Keep RFC 3339 case-insensitive `'T'`/`'t'` separator (recommended — preserves backward compatibility with existing `validate_tla_traces.py` and RFC 3339 traces) OR restrict to strict uppercase `'T'` only (matching .NET `DateTimeOffset.ToString("O")` and the Step 3 blind reading)?
-3. **Fork 2 (`cliPathRecord`, `rejects_bare_root_slash`):** Keep bare `"/"` rejected fail-closed even when `allowTrailing = true` (recommended — prevents passing filesystem root `/` as a trace/spec/jar directory argument) OR accept bare `"/"` when `allowTrailing = true` (the Step 3 blind reading)?
+- **Owner (`richard`), verbatim words (2026-12-15):** `"proceed per your recommendations. and yes i confirm."`
+- **Restatement confirmation:** Confirmed across all 7 deliverables (`confirm-iso8601-restatement-1`, `confirm-clipath-restatement-1`, `confirm-tlaident-restatement-1`, `confirm-ordinal-restatement-1`, `confirm-tick-restatement-1`, `confirm-assumed-restatement-1`, `confirm-tlcoutcome-restatement-1`); all 10 non-fork consequences settled as `.derived` under `Restatement.confirmed (.of "richard")`.
+- **Fork 1 (`iso8601Record`, `accepts_lowercase_t_separator`):** Confirmed keeping RFC 3339 case-insensitive `'T'`/`'t'` separator (`confirm-iso8601-lower-t-1`, kept in `iso8601Deliverable.answers`).
+- **Fork 2 (`cliPathRecord`, `rejects_bare_root_slash`):** Confirmed keeping bare `"/"` rejected fail-closed even when `allowTrailing = true` (`confirm-clipath-root-slash-1`, kept in `cliPathDeliverable.answers`).

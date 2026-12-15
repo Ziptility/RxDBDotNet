@@ -142,9 +142,6 @@ theorem assumedVersion_meets_no_subms :
     · exact iso8601_accepts_lowerT
     · exact nomatch ha
 
-@[expose] def iso8601Awaiting : AwaitingImplementation iso8601Deliverable where
-  reason := "Awaiting Checkpoint 1 owner confirmation of rendered restatement and lowercase 't' fork decision before implementing RxDBVerifyCore."
-
 @[expose] def cliPathExplained : Explanation cliPathRecord where
   shape :=
     { requires := "A pure total boolean validator mapping allowTrailing : Bool and path : String to Bool."
@@ -204,9 +201,6 @@ theorem assumedVersion_meets_no_subms :
     · exact cliPath_rejects_rootSlash
     · exact nomatch ha
 
-@[expose] def cliPathAwaiting : AwaitingImplementation cliPathDeliverable where
-  reason := "Awaiting Checkpoint 1 owner confirmation of rendered restatement and bare root slash fork decision before implementing RxDBVerifyCore."
-
 @[expose] def tlaIdentExplained : Explanation tlaIdentRecord where
   shape :=
     { requires := "A pure total boolean validator mapping allowEmpty : Bool and ident : String to Bool."
@@ -257,9 +251,6 @@ theorem assumedVersion_meets_no_subms :
   explanation := tlaIdentExplained
   answers := []
   keeps := (keeps_correct _ []).mpr fun _ h => nomatch h
-
-@[expose] def tlaIdentAwaiting : AwaitingImplementation tlaIdentDeliverable where
-  reason := "Awaiting Checkpoint 1 owner confirmation of rendered restatement before implementing RxDBVerifyCore."
 
 @[expose] def ordinalCompressExplained : Explanation ordinalCompressRecord where
   shape :=
@@ -318,9 +309,6 @@ theorem assumedVersion_meets_no_subms :
   answers := []
   keeps := (keeps_correct _ []).mpr fun _ h => nomatch h
 
-@[expose] def ordinalCompressAwaiting : AwaitingImplementation ordinalCompressDeliverable where
-  reason := "Awaiting Checkpoint 1 owner confirmation of rendered restatement before implementing RxDBVerifyCore."
-
 @[expose] def tickCompressExplained : Explanation tickCompressRecord where
   shape :=
     { requires := "A pure total function mapping List Nat to List (Nat × Nat)."
@@ -377,9 +365,6 @@ theorem assumedVersion_meets_no_subms :
   explanation := tickCompressExplained
   answers := []
   keeps := (keeps_correct _ []).mpr fun _ h => nomatch h
-
-@[expose] def tickCompressAwaiting : AwaitingImplementation tickCompressDeliverable where
-  reason := "Awaiting Checkpoint 1 owner confirmation of rendered restatement before implementing RxDBVerifyCore."
 
 @[expose] def assumedVersionExplained : Explanation assumedVersionRecord where
   shape :=
@@ -438,9 +423,6 @@ theorem assumedVersion_meets_no_subms :
   answers := []
   keeps := (keeps_correct _ []).mpr fun _ h => nomatch h
 
-@[expose] def assumedVersionAwaiting : AwaitingImplementation assumedVersionDeliverable where
-  reason := "Awaiting Checkpoint 1 owner confirmation of rendered restatement before implementing RxDBVerifyCore."
-
 @[expose] def tlcOutcomeExplained : Explanation tlcOutcomeRecord where
   shape :=
     { requires := "A pure total boolean evaluator mapping expectFailure : Option String, exitCode : Int, and stdout : String to Bool."
@@ -478,8 +460,5 @@ theorem assumedVersion_meets_no_subms :
   explanation := tlcOutcomeExplained
   answers := []
   keeps := (keeps_correct _ []).mpr fun _ h => nomatch h
-
-@[expose] def tlcOutcomeAwaiting : AwaitingImplementation tlcOutcomeDeliverable where
-  reason := "Awaiting Checkpoint 1 owner confirmation of rendered restatement before implementing RxDBVerifyCore."
 
 end RxDBVerifySpecification.Deliverables

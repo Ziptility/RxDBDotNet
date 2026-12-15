@@ -26,9 +26,9 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="HotChocolate.AspNetCore.Authorization" Version="13.9.21" />
-        <PackageReference Include="HotChocolate.Subscriptions.Redis" Version="13.9.21" />
-        <PackageReference Include="HotChocolate.Types.Scalars" Version="13.9.21" />
+        <PackageReference Include="HotChocolate.AspNetCore.Authorization" Version="13.9.22" />
+        <PackageReference Include="HotChocolate.Subscriptions.Redis" Version="13.9.22" />
+        <PackageReference Include="HotChocolate.Types.Scalars" Version="13.9.22" />
         <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.34" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="8.0.34" />
         <PackageReference Include="RT.Comb" Version="4.1.0" />
@@ -41,7 +41,7 @@
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="Meziantou.Analyzer" Version="3.0.354">
+        <PackageReference Include="Meziantou.Analyzer" Version="3.0.355">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>

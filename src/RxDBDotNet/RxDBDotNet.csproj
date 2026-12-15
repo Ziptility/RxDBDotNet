@@ -37,9 +37,9 @@
         <EmbedUntrackedSources>true</EmbedUntrackedSources>
     </PropertyGroup>
     <ItemGroup>
-        <PackageReference Include="HotChocolate.AspNetCore" Version="13.9.21" />
-        <PackageReference Include="HotChocolate.Data" Version="13.9.21" />
-        <PackageReference Include="HotChocolate.Types" Version="13.9.21" />
+        <PackageReference Include="HotChocolate.AspNetCore" Version="13.9.22" />
+        <PackageReference Include="HotChocolate.Data" Version="13.9.22" />
+        <PackageReference Include="HotChocolate.Types" Version="13.9.22" />
         <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.34" />
         <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.34" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.Analyzers" Version="8.0.34" />
@@ -56,7 +56,7 @@
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="Meziantou.Analyzer" Version="3.0.354">
+        <PackageReference Include="Meziantou.Analyzer" Version="3.0.355">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>

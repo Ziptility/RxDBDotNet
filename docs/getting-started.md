@@ -183,20 +183,14 @@ For a document whose GraphQL name is `Workspace`, RxDBDotNet generates:
 
 ## 7. Running the Example Full-Stack App
 
-Run the included SQL Server, Redis, .NET GraphQL API, and Next.js RxDB frontend from the repository root:
+Run the included SQL Server, Redis, and .NET GraphQL API from the repository root:
 
 ```bash
 docker compose -f example/docker-compose.yml up -d
 dotnet run --project example/LiveDocs.GraphQLApi
 ```
 
-In a second terminal:
-
-```bash
-cd example/livedocs-client
-npm ci
-npm run dev
-```
+Then follow [example/livedocs-client/README.md](../example/livedocs-client/README.md#running-the-example) to install client dependencies, configure `.env.local`, and start the Next.js RxDB frontend.
 
 - Frontend: `http://localhost:3000`
 - GraphQL endpoint & Banana Cake Pop IDE: `http://localhost:5414/graphql`

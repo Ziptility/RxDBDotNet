@@ -82,11 +82,58 @@ class ValidateTlaTracesBoundaryTests(unittest.TestCase):
         self.assertLess(t_trunc, t_full)
         self.assertEqual(t_full - t_trunc, 45)
         self.assertEqual(t_full, t_offset)
+        self.assertEqual(MOD.parse_iso8601_to_utc_ticks("0001-01-01T02:00:00+02:00", "ts"), 0)
+        self.assertEqual(
+            MOD.parse_iso8601_to_utc_ticks("9999-12-31T21:59:59.9999999-02:00", "ts"),
+            3155378975999999999,
+        )
 
     def test_parse_iso8601_rejects_malformed_and_out_of_range_offsets(self) -> None:
-        for bad in ("", "not-a-timestamp", "2026-04-15T14:30:00.12345678Z", "2026-04-15T14:30:00+15:00", "2026-02-30T00:00:00Z"):
+        for bad in (
+            "",
+            "not-a-timestamp",
+            "2026-04-15T14:30:00.12345678Z",
+            "2026-04-15T14:30:00+15:00",
+            "2026-02-30T00:00:00Z",
+            "0001-01-01T00:00:00+02:00",
+            "9999-12-31T23:59:59-02:00",
+        ):
             with self.assertRaises(MOD.TraceValidationError):
                 MOD.parse_iso8601_to_utc_ticks(bad, "ts")
+
+        doc1 = "00000000-0000-0000-0000-000000000001"
+        for label, bad_ts in (
+            ("utc_underflow", "0001-01-01T00:00:00+02:00"),
+            ("utc_overflow", "9999-12-31T23:59:59-02:00"),
+        ):
+            trace = _write_ndjson(
+                self.root / f"{label}.ndjson",
+                [
+                    {
+                        "kind": "header",
+                        "schemaVersion": 1,
+                        "scenario": label,
+                        "clients": {"reader": {"perms": ["Read"], "pull": True}},
+                        "initialDocuments": [
+                            {"id": doc1, "updatedAt": bad_ts, "isDeleted": False, "topics": ["t1"], "value": "v1"}
+                        ],
+                        "initialCheckpoints": {"reader": None},
+                    },
+                    {
+                        "kind": "event",
+                        "action": "Pull",
+                        "client": "reader",
+                        "limit": 1,
+                        "inCp": None,
+                        "outCp": None,
+                        "returnedIds": [],
+                    },
+                ],
+            )
+            proc = self._run_cli("--translate-only", str(trace))
+            self.assertEqual(proc.returncode, 2, f"{label}: rc={proc.returncode} stderr={proc.stderr}")
+            self.assertIn("trace-validation-error:", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
 
     def test_rejects_path_traversal_symlink_and_bad_schema(self) -> None:
         proc_trav = self._run_cli("--translate-only", "../escape.ndjson")
@@ -1439,6 +1486,77 @@ class ValidateTlaTracesRealTlcTests(unittest.TestCase):
         )
         self.assertEqual(proc_mismatch.returncode, 1, proc_mismatch.stderr)
         self.assertIn("FAIL:", proc_mismatch.stderr)
+
+    def test_relative_tla_jar_and_cache_paths_work_across_tlc_workdir(self) -> None:
+        trace_path = _write_ndjson(
+            self.root / "rel_jar_valid.ndjson",
+            [
+                {
+                    "kind": "header",
+                    "schemaVersion": 1,
+                    "scenario": "relative-jar-ok",
+                    "clients": {"reader": {"perms": ["Read"], "pull": True}},
+                    "initialDocuments": [],
+                    "initialCheckpoints": {"reader": None},
+                },
+                {
+                    "kind": "event",
+                    "action": "Pull",
+                    "client": "reader",
+                    "limit": 1,
+                    "inCp": None,
+                    "outCp": None,
+                    "returnedIds": [],
+                },
+            ],
+        )
+
+        rel_dir = self.root / "rel-cache"
+        rel_dir.mkdir()
+        rel_jar_name = f"tla2tools-{MOD.TLA_VERSION}.jar"
+        shutil.copyfile(self.tla_jar, rel_dir / rel_jar_name)
+        rel_jar_arg = f"rel-cache/{rel_jar_name}"
+
+        proc_flag = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPT_PATH),
+                "--spec-dir",
+                str(SPEC_DIR),
+                "--tla-jar",
+                rel_jar_arg,
+                str(trace_path),
+            ],
+            cwd=str(self.root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_flag.returncode, 0, f"STDOUT:\n{proc_flag.stdout}\nSTDERR:\n{proc_flag.stderr}")
+        self.assertIn("[PASS] relative-jar-ok", proc_flag.stdout)
+
+        env_rel = os.environ.copy()
+        env_rel["TLA2TOOLS_CACHE"] = rel_jar_arg
+        proc_env = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPT_PATH),
+                "--spec-dir",
+                str(SPEC_DIR),
+                str(trace_path),
+            ],
+            cwd=str(self.root),
+            env=env_rel,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_env.returncode, 0, f"STDOUT:\n{proc_env.stdout}\nSTDERR:\n{proc_env.stderr}")
+        self.assertIn("[PASS] relative-jar-ok", proc_env.stdout)
 
 
 if __name__ == "__main__":

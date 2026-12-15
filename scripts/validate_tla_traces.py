@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -62,7 +62,9 @@ _ISO_TIMESTAMP_RE = re.compile(
     r"(?:\.(?P<fraction>\d{1,7}))?"
     r"(?P<offset>[Zz]|[+-]\d{2}:\d{2})$"
 )
-_EPOCH_UTC = datetime(1, 1, 1, tzinfo=timezone.utc)
+_EPOCH_NAIVE = datetime(1, 1, 1)
+_MAX_UTC_DELTA = datetime(9999, 12, 31, 23, 59, 59) - _EPOCH_NAIVE
+_MAX_UTC_SECONDS = _MAX_UTC_DELTA.days * 86_400 + _MAX_UTC_DELTA.seconds
 _SAFE_TLA_STRING_RE = re.compile(r"^[A-Za-z0-9_.:/@-]{0,128}$")
 _REQUIRED_SPEC_FILES = (
     "RxDBReplicationCore.tla",
@@ -162,25 +164,26 @@ def parse_iso8601_to_utc_ticks(raw: object, field_name: str) -> int:
 
     offset_raw = match.group("offset")
     if offset_raw in ("Z", "z"):
-        tz = timezone.utc
+        offset_seconds = 0
     else:
         sign = 1 if offset_raw[0] == "+" else -1
         off_hours = int(offset_raw[1:3])
         off_minutes = int(offset_raw[4:6])
         if off_hours > 14 or off_minutes >= 60 or (off_hours == 14 and off_minutes > 0):
             raise TraceValidationError(f"Invalid timezone offset for '{field_name}': {text!r}")
-        tz = timezone(sign * timedelta(hours=off_hours, minutes=off_minutes))
+        offset_seconds = sign * (off_hours * 3600 + off_minutes * 60)
 
     try:
-        dt = datetime(year, month, day, hour, minute, second, tzinfo=tz)
+        naive_dt = datetime(year, month, day, hour, minute, second)
     except ValueError as exc:
         raise TraceValidationError(f"Invalid calendar timestamp for '{field_name}': {text!r}") from exc
 
-    utc_dt = dt.astimezone(timezone.utc)
-    delta = utc_dt - _EPOCH_UTC
-    whole_seconds = delta.days * 86_400 + delta.seconds
-    if whole_seconds < 0:
-        raise TraceValidationError(f"Timestamp precedes 0001-01-01T00:00:00Z for '{field_name}': {text!r}")
+    delta = naive_dt - _EPOCH_NAIVE
+    whole_seconds = delta.days * 86_400 + delta.seconds - offset_seconds
+    if whole_seconds < 0 or whole_seconds > _MAX_UTC_SECONDS:
+        raise TraceValidationError(
+            f"Timestamp is outside [0001-01-01T00:00:00Z, 9999-12-31T23:59:59Z] for '{field_name}': {text!r}"
+        )
     return whole_seconds * 10_000_000 + subsecond_ticks
 
 
@@ -938,7 +941,7 @@ def resolve_and_verify_tla_jar(explicit_jar: str | None) -> Path:
         raise TraceValidationError(
             f"SHA-256 mismatch for {jar_path}: expected {TLA_SHA256}, got {actual_sha}"
         )
-    return jar_path
+    return Path(os.path.abspath(jar_path))
 
 
 def run_tlc_on_trace(
@@ -952,6 +955,7 @@ def run_tlc_on_trace(
     if shutil.which("java") is None:
         raise TraceValidationError("java (JDK 17+) is required on PATH to run TLC trace validation")
 
+    tla_jar_abs = Path(os.path.abspath(tla_jar))
     spec_contents = {
         required: _assert_regular_non_symlink_file(spec_dir / required, f"spec file {required}")
         for required in _REQUIRED_SPEC_FILES
@@ -959,7 +963,7 @@ def run_tlc_on_trace(
 
     try:
         with tempfile.TemporaryDirectory(prefix="rxdb_tla_trace_") as tmp_dir_str:
-            work_dir = Path(tmp_dir_str)
+            work_dir = Path(os.path.abspath(tmp_dir_str))
             for required, content in spec_contents.items():
                 (work_dir / required).write_bytes(content)
             (work_dir / "TraceData.tla").write_text(tla_module_text, encoding="utf-8")
@@ -970,7 +974,7 @@ def run_tlc_on_trace(
                     "java",
                     "-XX:+UseParallelGC",
                     "-cp",
-                    str(tla_jar),
+                    str(tla_jar_abs),
                     "tlc2.TLC",
                     "-workers",
                     TLC_WORKERS,

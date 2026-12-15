@@ -22,7 +22,7 @@ All participants are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md
 2. Create a short-lived branch from `main`.
 3. For bug fixes, write a failing reproduction test first (Red/Green TDD) in the appropriate test layer (unit, `CsCheck` property, or real SQL Server/Redis integration test).
 4. Implement your change and update relevant documentation (`README.md`, `docs/`, `CHANGELOG.md`, XML doc comments).
-5. If your change affects replication protocol, checkpointing, authorization, or subscription semantics, update `formal/replication-protocol/RxDBReplicationProtocol.tla` (and configs/docs as needed) and verify with `./scripts/check_tla.sh`.
+5. If your change affects replication protocol, checkpointing, authorization, or subscription semantics, update the TLA+ specification under `formal/replication-protocol/` (`RxDBReplicationCore.tla`, `RxDBReplicationProtocol.tla`, and `TraceValidation.tla`/configs/docs as needed) and verify with `./scripts/check_tla.sh` and `python3 -B -m unittest scripts/test_validate_tla_traces.py`.
 6. Sign every commit (`git commit -S`) — branch protection on `main` enforces signed commits.
 7. Open a pull request against `main` using a [Conventional Commits](https://www.conventionalcommits.org/) title (e.g., `feat: ...`, `fix: ...`, `docs: ...`, `fix!: ...` for breaking changes). Pull requests are squash-merged, so the PR title becomes the commit message on `main`, and pull requests from forks or non-maintainer authors require maintainer approval on the current `HEAD` commit (see [GOVERNANCE.md](GOVERNANCE.md#merge--quality-gates)).
 
@@ -61,6 +61,7 @@ python3 -B scripts/check_coverage.py
 # 4. Formal protocol verification (TLA+ / TLC)
 python3 -B -m unittest scripts/test_check_tla.py
 ./scripts/check_tla.sh
+python3 -B -m unittest scripts/test_validate_tla_traces.py
 ```
 
 If you changed `example/livedocs-client`:

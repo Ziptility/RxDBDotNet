@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using RxDBDotNet.Configuration;
+using RxDBDotNet.Diagnostics;
 using RxDBDotNet.Documents;
 using RxDBDotNet.Models;
 using RxDBDotNet.Security;
@@ -43,43 +44,61 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         AuthorizationHelper? authorizationHelper,
         CancellationToken cancellationToken)
     {
-        // Enforce read authorization before reading or disclosing any stored document state.
-        // Push conflict responses can return the current server document, so read policies must
-        // fail closed before CategorizeDocumentsAsync invokes GetDocumentByIdAsync or early returns.
-        await AuthorizeOperationAsync(authorizationHelper, currentUser, securityOptions, Operation.Read)
-            .ConfigureAwait(false);
-
-        // Early return if no documents are provided.
-        // This is an optimization to avoid unnecessary processing.
-        if (documents == null || documents.Count == 0)
-        {
-            return [];
-        }
-
+        List<TDocument> result;
+        var trackDiagnostics = ReplicationDiagnostics.IsEnabled();
+        var previousPushId = trackDiagnostics ? ReplicationDiagnostics.BeginPushScope() : null;
         try
         {
-            return await ExecutePushWithFallbackAsync(
-                    documents,
-                    documentService,
-                    currentUser,
-                    securityOptions,
-                    authorizationHelper,
-                    cancellationToken)
+            // Enforce read authorization before reading or disclosing any stored document state.
+            // Push conflict responses can return the current server document, so read policies must
+            // fail closed before CategorizeDocumentsAsync invokes GetDocumentByIdAsync or early returns.
+            await AuthorizeOperationAsync(authorizationHelper, currentUser, securityOptions, Operation.Read)
                 .ConfigureAwait(false);
-        }
-        catch (DocumentConcurrencyException ex)
-        {
-            var resolvedConflicts = await ResolveConcurrencyConflictsAsync(documents, documentService, ex, cancellationToken)
-                .ConfigureAwait(false);
-            if (resolvedConflicts.Count == 0)
-            {
-                // Never return an empty conflict list after a rolled-back concurrency failure,
-                // because RxDB interprets an empty array as a committed write.
-                throw;
-            }
 
-            return resolvedConflicts;
+            // Early return if no documents are provided.
+            // This is an optimization to avoid unnecessary processing.
+            if (documents == null || documents.Count == 0)
+            {
+                result = [];
+            }
+            else
+            {
+                try
+                {
+                    result = await ExecutePushWithFallbackAsync(
+                            documents,
+                            documentService,
+                            currentUser,
+                            securityOptions,
+                            authorizationHelper,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (DocumentConcurrencyException ex)
+                {
+                    var resolvedConflicts = await ResolveConcurrencyConflictsAsync(documents, documentService, ex, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (resolvedConflicts.Count == 0)
+                    {
+                        // Never return an empty conflict list after a rolled-back concurrency failure,
+                        // because RxDB interprets an empty array as a committed write.
+                        throw;
+                    }
+
+                    EmitPushConcurrencyConflict(currentUser, ex, resolvedConflicts);
+                    result = resolvedConflicts;
+                }
+            }
         }
+        finally
+        {
+            if (trackDiagnostics)
+            {
+                ReplicationDiagnostics.EndPushScope(previousPushId);
+            }
+        }
+
+        return result;
     }
 
     private static async Task<List<TDocument>> ExecutePushWithFallbackAsync(
@@ -90,18 +109,35 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         AuthorizationHelper? authorizationHelper,
         CancellationToken cancellationToken)
     {
+        List<TDocument>? savedCreates = null;
+        List<TDocument>? savedUpdates = null;
         var pushActionInvoked = false;
+
+        void RecordSavedBatch(List<TDocument> creates, List<TDocument> updates)
+        {
+            savedCreates = creates;
+            savedUpdates = updates;
+        }
+
+        Task<List<TDocument>> RunWorkflowAsync(CancellationToken ct)
+        {
+            savedCreates = null;
+            savedUpdates = null;
+            return ExecutePushWorkflowAsync(
+                documents,
+                documentService,
+                currentUser,
+                securityOptions,
+                authorizationHelper,
+                RecordSavedBatch,
+                ct);
+        }
+
         var conflicts = await documentService.ExecutePushAsync(
                 ct =>
                 {
                     pushActionInvoked = true;
-                    return ExecutePushWorkflowAsync(
-                        documents,
-                        documentService,
-                        currentUser,
-                        securityOptions,
-                        authorizationHelper,
-                        ct);
+                    return RunWorkflowAsync(ct);
                 },
                 cancellationToken)
             .ConfigureAwait(false);
@@ -110,14 +146,13 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         {
             // Loose mocking frameworks (for example Moq with CallBase = false) stub default interface
             // methods to return null without invoking pushAction. Fall back directly to preserve compatibility.
-            return await ExecutePushWorkflowAsync(
-                    documents,
-                    documentService,
-                    currentUser,
-                    securityOptions,
-                    authorizationHelper,
-                    cancellationToken)
+            conflicts = await RunWorkflowAsync(cancellationToken)
                 .ConfigureAwait(false);
+        }
+
+        if (savedCreates is not null)
+        {
+            EmitPushCommitted(currentUser, savedCreates, savedUpdates!);
         }
 
         return conflicts!;
@@ -129,19 +164,21 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         ClaimsPrincipal? currentUser,
         DocumentSecurityOptions<TDocument>? securityOptions,
         AuthorizationHelper? authorizationHelper,
+        Action<List<TDocument>, List<TDocument>> onBatchSaved,
         CancellationToken cancellationToken)
     {
         // Step 1: Categorize documents and detect conflicts
         // This aligns with the RxDB protocol's requirement to detect conflicts before applying changes
         var (conflicts, updates, creates) = await CategorizeDocumentsAsync(documents, documentService, cancellationToken)
             .ConfigureAwait(false);
+        EmitPushCategorized(currentUser, documents, conflicts, creates, updates);
 
         // Step 2: Apply changes only if there are no initial conflicts
         // This ensures atomicity of operations as per the RxDB protocol
         if (conflicts.Count == 0)
         {
             var applyConflicts = await ApplyChangesAsync(creates, updates, documentService, authorizationHelper,
-                    currentUser, securityOptions, cancellationToken)
+                    currentUser, securityOptions, onBatchSaved, cancellationToken)
                 .ConfigureAwait(false);
 
             conflicts.AddRange(applyConflicts);
@@ -318,6 +355,7 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
     /// <param name="authorizationHelper">The service used for authorization checks.</param>
     /// <param name="currentUser">Provides access to the current user.</param>
     /// <param name="securityOptions">A collection of authorization requirements to be checked.</param>
+    /// <param name="onBatchSaved">Callback invoked after changes are saved to record the saved creates and updates.</param>
     /// <param name="cancellationToken">A cancellation token that can be used to cancel the work.</param>
     /// <returns>A list of documents that are considered conflicting if an error occurs during the process.</returns>
     private static async Task<List<TDocument>> ApplyChangesAsync(
@@ -327,6 +365,7 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
         AuthorizationHelper? authorizationHelper,
         ClaimsPrincipal? currentUser,
         DocumentSecurityOptions<TDocument>? securityOptions,
+        Action<List<TDocument>, List<TDocument>> onBatchSaved,
         CancellationToken cancellationToken)
     {
         if (creates.Count == 0 && updates.Count == 0)
@@ -357,10 +396,14 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
                 .ConfigureAwait(false);
         }
 
+        EmitPushApplied(currentUser, creates, updates);
+
         // Commit all changes in a single transaction
         // This ensures atomicity of the entire operation, a key requirement of the RxDB protocol
         await documentService.SaveChangesAsync(cancellationToken)
             .ConfigureAwait(false);
+
+        onBatchSaved(creates, updates);
 
         // If we reach here, all changes were applied successfully
         return [];
@@ -438,7 +481,7 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
             : service.UpdateDocumentAsync(update, cancellationToken);
     }
 
-    private static Task AuthorizeOperationAsync(
+    private static async Task AuthorizeOperationAsync(
         AuthorizationHelper? authorizationHelper,
         ClaimsPrincipal? currentUser,
         DocumentSecurityOptions<TDocument>? securityOptions,
@@ -446,7 +489,7 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
     {
         if (authorizationHelper == null)
         {
-            return Task.CompletedTask;
+            return;
         }
 
         var documentOperation = new DocumentOperation
@@ -455,6 +498,102 @@ public sealed class MutationResolver<TDocument> where TDocument : class, IReplic
             DocumentType = typeof(TDocument),
         };
 
-        return authorizationHelper.AuthorizeAsync(currentUser, documentOperation, securityOptions);
+        try
+        {
+            await authorizationHelper.AuthorizeAsync(currentUser, documentOperation, securityOptions)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            if (ReplicationDiagnostics.IsEnabled(ReplicationDiagnostics.PushAuthorizationFailed))
+            {
+                ReplicationDiagnostics.Write(
+                    ReplicationDiagnostics.PushAuthorizationFailed,
+                    new ReplicationPushAuthorizationFailedEvent(
+                        typeof(TDocument).Name,
+                        ReplicationDiagnostics.CurrentPushId,
+                        currentUser,
+                        operation,
+                        ex.GetType().Name));
+            }
+
+            throw;
+        }
+    }
+
+    private static void EmitPushCategorized(
+        ClaimsPrincipal? currentUser,
+        List<DocumentPushRow<TDocument>?> documents,
+        List<TDocument> conflicts,
+        List<TDocument> creates,
+        List<TDocument> updates)
+    {
+        if (ReplicationDiagnostics.IsEnabled(ReplicationDiagnostics.PushCategorized))
+        {
+            ReplicationDiagnostics.Write(
+                ReplicationDiagnostics.PushCategorized,
+                new ReplicationPushCategorizedEvent(
+                    typeof(TDocument).Name,
+                    ReplicationDiagnostics.CurrentPushId,
+                    currentUser,
+                    ReplicationDiagnostics.CreatePushRowSnapshots(documents),
+                    ReplicationDiagnostics.CreateDocumentSnapshots(conflicts),
+                    ReplicationDiagnostics.CreateDocumentSnapshots(creates),
+                    ReplicationDiagnostics.CreateDocumentSnapshots(updates)));
+        }
+    }
+
+    private static void EmitPushApplied(
+        ClaimsPrincipal? currentUser,
+        List<TDocument> creates,
+        List<TDocument> updates)
+    {
+        if (ReplicationDiagnostics.IsEnabled(ReplicationDiagnostics.PushApplied))
+        {
+            ReplicationDiagnostics.Write(
+                ReplicationDiagnostics.PushApplied,
+                new ReplicationPushAppliedEvent(
+                    typeof(TDocument).Name,
+                    ReplicationDiagnostics.CurrentPushId,
+                    currentUser,
+                    ReplicationDiagnostics.CreateDocumentSnapshots(creates),
+                    ReplicationDiagnostics.CreateDocumentSnapshots(updates)));
+        }
+    }
+
+    private static void EmitPushCommitted(
+        ClaimsPrincipal? currentUser,
+        List<TDocument> creates,
+        List<TDocument> updates)
+    {
+        if (ReplicationDiagnostics.IsEnabled(ReplicationDiagnostics.PushCommitted))
+        {
+            ReplicationDiagnostics.Write(
+                ReplicationDiagnostics.PushCommitted,
+                new ReplicationPushCommittedEvent(
+                    typeof(TDocument).Name,
+                    ReplicationDiagnostics.CurrentPushId,
+                    currentUser,
+                    ReplicationDiagnostics.CreateDocumentSnapshots(creates),
+                    ReplicationDiagnostics.CreateDocumentSnapshots(updates)));
+        }
+    }
+
+    private static void EmitPushConcurrencyConflict(
+        ClaimsPrincipal? currentUser,
+        DocumentConcurrencyException concurrencyException,
+        List<TDocument> resolvedConflicts)
+    {
+        if (ReplicationDiagnostics.IsEnabled(ReplicationDiagnostics.PushConcurrencyConflict))
+        {
+            ReplicationDiagnostics.Write(
+                ReplicationDiagnostics.PushConcurrencyConflict,
+                new ReplicationPushConcurrencyConflictEvent(
+                    typeof(TDocument).Name,
+                    ReplicationDiagnostics.CurrentPushId,
+                    currentUser,
+                    concurrencyException.ConflictingDocumentIds,
+                    ReplicationDiagnostics.CreateDocumentSnapshots(resolvedConflicts)));
+        }
     }
 }

@@ -1,22 +1,23 @@
 ---
 name: rxdb-dotnet-formal-verification
-description: TLA+ and TLC formal-verification runbook for Ziptility/RxDBDotNet covering RxDBReplicationProtocol.tla, Protocol.cfg, all five Finding*.cfg contract-boundary counterexamples, and ./scripts/check_tla.sh.
+description: TLA+ and TLC formal-verification runbook for Ziptility/RxDBDotNet covering RxDBReplicationCore.tla, RxDBReplicationProtocol.tla, Protocol.cfg, all five Finding*.cfg contract-boundary counterexamples, TraceValidation.tla, ./scripts/check_tla.sh, and scripts/validate_tla_traces.py.
 ---
 
 # RxDBDotNet Formal Verification Runbook (TLA+ / TLC)
 
-Use this runbook whenever inspecting, modifying, or verifying the formal replication protocol specification under `formal/replication-protocol/`.
+Use this runbook whenever inspecting, modifying, or verifying the formal replication protocol specification or TLC trace validation under `formal/replication-protocol/`.
 
 ## Prerequisites
 
 - `java` (JDK 17 or later on `PATH`)
 - `curl` and `sha256sum` or `shasum`
-- `python3` (for `scripts/test_check_tla.py`)
+- `python3` (for `scripts/test_check_tla.py`, `scripts/validate_tla_traces.py`, and `scripts/test_validate_tla_traces.py`)
 
 ## Specification Files
 
-All model-checking configurations share a single TLA+ specification:
+All model-checking and trace-validation modules share core operators in `RxDBReplicationCore.tla`:
 
+- `formal/replication-protocol/RxDBReplicationCore.tla`: Shared pure TLA+ protocol operators (checkpoint ordering, tie-tolerant pull pagination, push conflict categorization, batch write authorization) and shared safety invariant predicates, extended by both `RxDBReplicationProtocol.tla` and `TraceValidation.tla`.
 - `formal/replication-protocol/RxDBReplicationProtocol.tla`: Concurrent protocol model covering pull pagination across exact timestamp ties, push conflict detection and retries, upfront batch write authorization, soft-delete tombstones, and topic-filtered live subscriptions.
 - `formal/replication-protocol/Protocol.cfg`: Verified safe configuration (`EnforceReadBeforeCategorize = TRUE`, `EnforceUpfrontBatchAuth = TRUE`, `PersistenceMode = "OCC"`, `TimestampMode = "AtCommit"`, `CheckpointPrecision = "Full"`, `PageSize = 1`, `CHECK_DEADLOCK TRUE`).
   - Safety invariants: `TypeOK`, `NoUnauthorizedDisclosure`, `NoPartialBatchWrite`, `NoLostCommittedUpdate`, `CheckpointMonotonicity`, `NoSkippedDocumentAcrossTies`.
@@ -27,6 +28,7 @@ All model-checking configurations share a single TLA+ specification:
   - `FindingTOCTOU.cfg`: Relaxes `PersistenceMode = "UnprotectedTOCTOU"` -> expects invariant violation `NoLostCommittedUpdate` (exit code `12`).
   - `FindingCommitOrder.cfg`: Relaxes `TimestampMode = "BeforeCommit"` -> expects invariant violation `NoSkippedDocumentAcrossTies` (exit code `12`).
   - `FindingTruncatedCheckpoint.cfg`: Relaxes `CheckpointPrecision = "TruncatedMs"` -> expects temporal violation `EventualPullTermination` with a `ClientPull` cycle (exit code `13`).
+- `formal/replication-protocol/TraceValidation.tla` and `TraceValidation.cfg`: TLC trace-validation wrapper replaying recorded runtime NDJSON traces (via `scripts/validate_tla_traces.py`) with `CHECK_DEADLOCK TRUE`, `TraceTypeOK`, all five protocol safety invariants, and `TraceReachedEnd`. See `formal/replication-protocol/README.md` for diagnostic hooks and CLI flags.
 
 ## Running Verification
 
@@ -35,6 +37,7 @@ From the repository root:
 ```bash
 python3 -B -m unittest scripts/test_check_tla.py
 ./scripts/check_tla.sh
+python3 -B -m unittest scripts/test_validate_tla_traces.py
 ```
 
 What `./scripts/check_tla.sh` guarantees:
@@ -44,12 +47,20 @@ What `./scripts/check_tla.sh` guarantees:
 3. Runs TLC deterministically (`-workers 1 -fp 0 -seed 1`) into a disposable temporary `-metadir` so zero `states/` artifacts pollute the working tree.
 4. Confirms `Protocol.cfg` completes with `"Model checking completed. No error has been found."` and every `Finding*.cfg` triggers its exact expected violation.
 
+To run live runtime TLC trace validation locally (after `./scripts/check_tla.sh` caches `tla2tools.jar`; requires Docker for `SqlServerTlaTraceValidationTests`, or use `FullyQualifiedName~TraceValidation.TlaTraceValidationTests` for non-Docker tests only):
+
+```bash
+RXDB_REQUIRE_TLC_TRACE_VALIDATION=1 dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
+  --configuration Release \
+  --filter "FullyQualifiedName~TlaTraceValidationTests"
+```
+
 ## Updating the Model Safely
 
-When changing `src/RxDBDotNet/` protocol, authorization, checkpoint, or subscription semantics:
+When changing `src/RxDBDotNet/` or `src/RxDBDotNet.SqlServer/` protocol, authorization, checkpoint, or subscription semantics:
 
-1. Update `formal/replication-protocol/RxDBReplicationProtocol.tla` to reflect the new protocol transitions or invariants.
+1. Update shared operators or safety predicates in `formal/replication-protocol/RxDBReplicationCore.tla` and model/trace transitions in `RxDBReplicationProtocol.tla` / `TraceValidation.tla` (plus `scripts/validate_tla_traces.py` if trace schema or actions change).
 2. Never disable deadlock checking (`CHECK_DEADLOCK TRUE` must remain enforced) and never weaken an invariant just to make TLC pass.
-3. Keep `Protocol.cfg` and all `Finding*.cfg` files aligned with the behavioral constants in `RxDBReplicationProtocol.tla`.
+3. Keep `Protocol.cfg`, all `Finding*.cfg` files, and `TraceValidation.cfg` aligned with the specification modules.
 4. If adding a new failure mode or contract boundary, add a matching `Finding*.cfg`, register it in `scripts/check_tla.sh` (with unit test coverage in `scripts/test_check_tla.py`), and document it in `formal/replication-protocol/README.md` and `docs/formal-verification.md`.
-5. Re-run both `python3 -B -m unittest scripts/test_check_tla.py` and `./scripts/check_tla.sh` before committing.
+5. Re-run `python3 -B -m unittest scripts/test_check_tla.py`, `./scripts/check_tla.sh`, `python3 -B -m unittest scripts/test_validate_tla_traces.py`, and the trace-validation tests before committing.

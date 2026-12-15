@@ -31,7 +31,7 @@
 (* Documented contract-boundary counterexamples live in Finding*.cfg.      *)
 (***************************************************************************)
 
-EXTENDS Naturals, Sequences, FiniteSets
+EXTENDS Naturals, Sequences, FiniteSets, RxDBReplicationCore
 
 CONSTANTS
     DocIds,                       \* Finite set of positive integer document IDs (ordered like GUID strings)
@@ -91,109 +91,17 @@ DocTopic(d) ==
       [] d = 2 -> "t2"
       [] d = 3 -> "t1"
 
-\* Sub-millisecond tick granularity: 2 ticks per millisecond.
-\* Odd timestamps represent sub-millisecond fractional digits (e.g. .0015000Z)
-\* that truncate strictly downwards under 3-digit millisecond serialization.
-SubTicksPerMs == 2
-TruncMs(t) == (t \div SubTicksPerMs) * SubTicksPerMs
+EligibleDocIds(st, cp) == EligibleDocIdsIn(st, DocIds, cp)
 
-\* Sentinel representing absent document (null in C#)
-NoDoc == [absent |-> TRUE]
-
-ZeroCp == [updatedAt |-> 0, id |-> 0]
-
-\* Total order on (UpdatedAt, Id) checkpoints matching QueryResolver.PullDocumentsAsync
-CpGt(cp1, cp2) ==
-    \/ cp1.updatedAt > cp2.updatedAt
-    \/ (cp1.updatedAt = cp2.updatedAt /\ cp1.id > cp2.id)
-
-CpLeq(cp1, cp2) ==
-    \/ cp1.updatedAt < cp2.updatedAt
-    \/ (cp1.updatedAt = cp2.updatedAt /\ cp1.id <= cp2.id)
-
-CurrentVer(doc) ==
-    IF doc = NoDoc THEN 0 ELSE doc.ver
-
-ClientDoc(doc) ==
-    IF doc = NoDoc
-    THEN NoDoc
-    ELSE [ver |-> doc.ver, val |-> doc.val, isDeleted |-> doc.isDeleted]
-
-LocalVer(ldoc) ==
-    IF ldoc = NoDoc THEN 0 ELSE ldoc.ver
-
-\* QueryResolver predicate: d.UpdatedAt > cp.UpdatedAt \/ (d.UpdatedAt == cp.UpdatedAt /\ d.Id > cp.Id)
-DocAfterCp(st, d, cp) ==
-    /\ st[d] # NoDoc
-    /\ \/ st[d].updatedAt > cp.updatedAt
-       \/ (st[d].updatedAt = cp.updatedAt /\ d > cp.id)
-
-EligibleDocIds(st, cp) ==
-    { d \in DocIds : DocAfterCp(st, d, cp) }
-
-DocLt(st, d1, d2) ==
-    \/ st[d1].updatedAt < st[d2].updatedAt
-    \/ (st[d1].updatedAt = st[d2].updatedAt /\ d1 < d2)
-
-MinDocId(st, S) ==
-    CHOOSE d \in S : \A other \in S \ {d} : DocLt(st, d, other)
-
-RECURSIVE TakeOrdered(_, _, _)
-TakeOrdered(st, S, k) ==
-    IF k = 0 \/ S = {}
-    THEN <<>>
-    ELSE LET m == MinDocId(st, S)
-         IN <<m>> \o TakeOrdered(st, S \ {m}, k - 1)
-
-PullPageIds(st, cp, limit) ==
-    TakeOrdered(st, EligibleDocIds(st, cp), limit)
-
-SeqToSet(seq) ==
-    { seq[i] : i \in 1..Len(seq) }
+PullPageIds(st, cp, limit) == PullPageIdsIn(st, DocIds, cp, limit)
 
 -----------------------------------------------------------------------------
 (* Push transaction representation                                         *)
 -----------------------------------------------------------------------------
 
-IdleTx ==
-    [ stage        |-> "Idle",
-      creates      |-> <<>>,
-      updates      |-> <<>>,
-      observedVer  |-> [d \in DocIds |-> 0],
-      stagedWrites |-> <<>>,
-      stampedTs    |-> 0 ]
+IdleTx == IdleTxFor(DocIds)
 
-AuthDeniedTx(staged) ==
-    [ stage        |-> "AuthDenied",
-      creates      |-> <<>>,
-      updates      |-> <<>>,
-      observedVer  |-> [d \in DocIds |-> 0],
-      stagedWrites |-> staged,
-      stampedTs    |-> 0 ]
-
-RequiredWriteOps(creates, updates) ==
-    (IF Len(creates) > 0 THEN {"Create"} ELSE {})
-    \cup { IF updates[i].del THEN "Delete" ELSE "Update" : i \in 1..Len(updates) }
-
-\* Simulate per-row authorization loop in ApplyChangesAsync when upfront batch auth is disabled:
-\* creates are processed first, then updates. Returns the staged writes executed before
-\* the first unauthorized operation fails.
-PerRowStagedBeforeAuthFail(perms, creates, updates) ==
-    LET createAuthOk == "Create" \in perms
-        createsStaged == IF Len(creates) > 0 /\ createAuthOk
-                         THEN [i \in 1..Len(creates) |-> creates[i].docId]
-                         ELSE <<>>
-    IN IF Len(creates) > 0 /\ ~createAuthOk
-       THEN <<>>
-       ELSE LET RECURSIVE ScanUpdates(_)
-                ScanUpdates(idx) ==
-                    IF idx > Len(updates)
-                    THEN <<>>
-                    ELSE LET op == IF updates[idx].del THEN "Delete" ELSE "Update"
-                         IN IF op \in perms
-                            THEN <<updates[idx].docId>> \o ScanUpdates(idx + 1)
-                            ELSE <<>>
-            IN createsStaged \o ScanUpdates(1)
+AuthDeniedTx(staged) == AuthDeniedTxFor(DocIds, staged)
 
 -----------------------------------------------------------------------------
 (* State variables                                                         *)
@@ -369,39 +277,28 @@ ClientPull(c) ==
     /\ c \in PullClients
     /\ "Read" \in ClientPerms(c)
     /\ (pullState[c] = "Pulling" \/ EligibleDocIds(store, clientCp[c]) # {})
-    /\ LET inCp        == clientCp[c]
-           pageIds     == PullPageIds(store, inCp, PageSize)
-           nonEmpty    == Len(pageIds) > 0
-           lastId      == IF nonEmpty THEN pageIds[Len(pageIds)] ELSE 0
-           serverOutCp == IF nonEmpty
-                          THEN [updatedAt |-> store[lastId].updatedAt, id |-> lastId]
-                          ELSE inCp
-           nextCp      == IF ~nonEmpty THEN inCp
-                          ELSE IF CheckpointPrecision = "Full"
-                               THEN serverOutCp
-                               ELSE [updatedAt |-> TruncMs(serverOutCp.updatedAt), id |-> serverOutCp.id]
-           pageSet     == SeqToSet(pageIds)
-           monoStepOk  == IF nonEmpty THEN CpGt(serverOutCp, inCp) ELSE serverOutCp = inCp
+    /\ LET inCp == clientCp[c]
+           out  == ComputePullOutcome(store, DocIds, inCp, PageSize, CheckpointPrecision)
        IN
-           /\ clientCp' = [clientCp EXCEPT ![c] = nextCp]
-           /\ pullState' = [pullState EXCEPT ![c] = IF nonEmpty THEN "Pulling" ELSE "CaughtUp"]
+           /\ clientCp' = [clientCp EXCEPT ![c] = out.nextCp]
+           /\ pullState' = [pullState EXCEPT ![c] = IF out.nonEmpty THEN "Pulling" ELSE "CaughtUp"]
            /\ pulledVer' = [pulledVer EXCEPT ![c] =
                   [d \in DocIds |->
-                      IF d \in pageSet /\ store[d].ver > pulledVer[c][d]
+                      IF d \in out.pageSet /\ store[d].ver > pulledVer[c][d]
                       THEN store[d].ver
                       ELSE pulledVer[c][d]]]
            /\ clientLocal' = [clientLocal EXCEPT ![c] =
                   [d \in DocIds |->
-                      IF d \in pageSet /\ store[d].ver >= LocalVer(clientLocal[c][d])
+                      IF d \in out.pageSet /\ store[d].ver >= LocalVer(clientLocal[c][d])
                       THEN ClientDoc(store[d])
                       ELSE clientLocal[c][d]]]
-           /\ checkpointMonotonicityOk' = (checkpointMonotonicityOk /\ monoStepOk)
+           /\ checkpointMonotonicityOk' = (checkpointMonotonicityOk /\ out.monoStepOk)
            \* Toggle observable RPC parity on non-advancing truncated re-delivery so
            \* <<ClientPull(c)>>_vars stays strictly non-stuttering under WF_vars(Next).
            \* Under CheckpointPrecision = "Full", nonEmpty => nextCp # inCp, so this
            \* bit stays FALSE in every reachable state of Protocol.cfg (zero overhead).
            /\ pullRedeliveryToggle' =
-                  IF nonEmpty /\ nextCp = inCp
+                  IF out.nonEmpty /\ out.nextCp = inCp
                   THEN ~pullRedeliveryToggle
                   ELSE pullRedeliveryToggle
     /\ UNCHANGED <<store, clock, pushTx, creatorDoc1, subInbox,
@@ -414,24 +311,7 @@ ClientPull(c) ==
 
 \* Categorize a batch of push rows against the current store snapshot.
 \* Mirrors MutationResolver<TDocument>.CategorizeDocumentsAsync.
-CategorizeResult(batch) ==
-    LET rowIndices == 1..Len(batch)
-        conflictIds ==
-            { batch[i].docId : i \in
-                { j \in rowIndices :
-                    LET row == batch[j]
-                        ex  == store[row.docId]
-                    IN \/ (ex # NoDoc /\ (row.assumed = NoDoc \/ ClientDoc(ex) # row.assumed))
-                       \/ (ex = NoDoc /\ row.assumed # NoDoc) } }
-        storedConflictIds == { d \in conflictIds : store[d] # NoDoc }
-        createsSeq == SelectSeq(batch, LAMBDA r : store[r.docId] = NoDoc /\ r.assumed = NoDoc)
-        updatesSeq == SelectSeq(batch, LAMBDA r : store[r.docId] # NoDoc /\ ClientDoc(store[r.docId]) = r.assumed)
-        obsVer     == [d \in DocIds |-> CurrentVer(store[d])]
-    IN [ conflictIds       |-> conflictIds,
-         storedConflictIds |-> storedConflictIds,
-         creates           |-> createsSeq,
-         updates           |-> updatesSeq,
-         observedVer       |-> obsVer ]
+CategorizeResult(batch) == CategorizeBatch(store, DocIds, batch)
 
 \* Creator submits mixed-operation batch [Create(3), SoftDelete(1)].
 \* Creator has Read + Create, but NOT Delete.
@@ -678,22 +558,21 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 \*    (via pull, push conflict payloads, or subscriptions), and authorized
 \*    subscribers only ever receive events matching their subscribed topics.
 NoUnauthorizedDisclosure ==
-    /\ unauthDisclosed = {}
-    /\ subScopeViolations = {}
-    /\ \A c \in Clients :
-           "Read" \notin ClientPerms(c) => subInbox[c] = <<>>
+    NoUnauthorizedDisclosureHold(
+        { c \in Clients : "Read" \notin ClientPerms(c) },
+        subInbox,
+        unauthDisclosed,
+        subScopeViolations)
 
 \* 2. Any push batch that fails write authorization invokes zero mutating
 \*    IDocumentService<TDocument> calls.
 NoPartialBatchWrite ==
-    \A c \in Clients :
-        pushTx[c].stage = "AuthDenied" => pushTx[c].stagedWrites = <<>>
+    NoPartialBatchWriteHold(Clients, pushTx)
 
 \* 3. Under OCC / serialized persistence, no concurrent push silently overwrites
 \*    a committed version different from the version it categorized against.
 NoLostCommittedUpdate ==
-    \A d \in DocIds :
-        store[d] # NoDoc => store[d].baseVer = store[d].prevVer
+    NoLostCommittedUpdateHold(DocIds, store)
 
 \* 4. Every non-empty server PullDocumentsAsync response strictly advances
 \*    (UpdatedAt, Id), and every empty response echoes the checkpoint unchanged.
@@ -703,10 +582,7 @@ CheckpointMonotonicity ==
 \* 5. Pulling across exact UpdatedAt tie groups spanning multiple pages delivers
 \*    every committed document at or behind the client's checkpoint without skips.
 NoSkippedDocumentAcrossTies ==
-    \A c \in PullClients :
-        \A d \in DocIds :
-            (store[d] # NoDoc /\ CpLeq([updatedAt |-> store[d].updatedAt, id |-> d], clientCp[c]))
-            => pulledVer[c][d] = store[d].ver
+    NoSkippedDocumentAcrossTiesHold(PullClients, DocIds, store, clientCp, pulledVer)
 
 -----------------------------------------------------------------------------
 (* Liveness Properties (checked under weak fairness)                       *)

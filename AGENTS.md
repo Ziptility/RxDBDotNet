@@ -6,6 +6,7 @@ Repository guide for contributors and coding agents working in `Ziptility/RxDBDo
 
 - `src/RxDBDotNet/`: Core database-agnostic NuGet library (`RxDBDotNet`, targeting `net8.0` and Hot Chocolate `13.x`).
   - `Configuration/`: `ReplicationOptions`, `SecurityOptions`, `DocumentOptions<TDocument>`, `DocumentSecurityOptions<TDocument>`, `PolicyRequirement`.
+  - `Diagnostics/`: `ReplicationDiagnostics` (opt-in `DiagnosticListener` `"RxDBDotNet.Replication"`), immutable transition event payloads (`ReplicationPullCompletedEvent`, `ReplicationPushAuthorizationFailedEvent`, `ReplicationPushCategorizedEvent`, `ReplicationPushAppliedEvent`, `ReplicationPushCommittedEvent`, `ReplicationPushConcurrencyConflictEvent`, `ReplicationSubscriptionDeliveredEvent`).
   - `Documents/`: `IReplicatedDocument`.
   - `Extensions/`: `GraphQLBuilderExtensions` (`AddReplication`, `AddReplicatedDocument<TDocument>`, `AddReplicatedDocument<TDocument, TSubscriptionResolver>`), `DocumentExtensions`, `PushPayloadNonNullDataTypeInterceptor`, root `Query`/`Mutation`/`Subscription` stubs.
   - `Models/`: `Checkpoint`, `DocumentPullBulk<TDocument>`, `DocumentPushRow<TDocument>`.
@@ -13,7 +14,7 @@ Repository guide for contributors and coding agents working in `Ziptility/RxDBDo
   - `Security/`: `AuthorizationHelper`, `DocumentOperation`, `Operation`, `Headers`, `SocketConnectPayload`, `SubscriptionJwtAuthInterceptor`.
   - `Services/`: `IDocumentService<TDocument>` (including default interface method `ExecutePushAsync`), `DocumentConcurrencyException`, `IEventPublisher`, `DefaultEventPublisher`.
   - `Types/`: `CheckpointDateTimeType` (`ReplicationCheckpointDateTime` GraphQL scalar).
-- `src/RxDBDotNet.SqlServer/`: First-class SQL Server companion NuGet library (`RxDBDotNet.SqlServer`, targeting `net8.0` and EF Core SQL Server `8.0.34`), providing `ISqlServerReplicatedEntity`, `SqlServerReplicationFunctions` (`MIN_ACTIVE_ROWVERSION()`, `SYSDATETIMEOFFSET()`, `FilterVisibleToPull`), `SqlServerReplicationModelBuilderExtensions` (configuration + fail-closed `ValidateSqlServerReplicationModel` / `ValidateSqlServerReplicatedEntity`), `SqlServerReplicationDatabaseExtensions` (`IsReadCommittedSnapshotEnabledAsync` / `EnableReadCommittedSnapshotAsync`), and `SqlServerDocumentService<TDbContext, TEntity, TDocument>`.
+- `src/RxDBDotNet.SqlServer/`: First-class SQL Server companion NuGet library (`RxDBDotNet.SqlServer`, targeting `net8.0` and EF Core SQL Server `8.0.34`), providing `ISqlServerReplicatedEntity`, `SqlServerReplicationFunctions` (`MIN_ACTIVE_ROWVERSION()`, `SYSDATETIMEOFFSET()`, `FilterVisibleToPull`), `SqlServerReplicationModelBuilderExtensions` (configuration + fail-closed `ValidateSqlServerReplicationModel` / `ValidateSqlServerReplicatedEntity`), `SqlServerReplicationDatabaseExtensions` (`IsReadCommittedSnapshotEnabledAsync` / `EnableReadCommittedSnapshotAsync`), `SqlServerReplicationDiagnostics` (opt-in `DiagnosticListener` `"RxDBDotNet.SqlServer.Replication"`), and `SqlServerDocumentService<TDbContext, TEntity, TDocument>`.
 - `tests/RxDBDotNet.Tests/`: xUnit unit tests, `CsCheck` property tests (`ReplicationPropertyTests.cs`), and end-to-end SQL Server + Redis integration tests (`[Collection("DockerSetup")]`).
 - `tests/RxDBDotNet.Tests.Setup/`: `TestScenarioBuilder`, `TestContext`, and Testcontainers SQL Server (`rxdbdotnet_test_db` on `127.0.0.1:1445`) + Redis (`rxdbdotnet_test_redis` on `127.0.0.1:3333`) bootstrap.
 - `tests/RxDBDotNet.TestModelGenerator/`: Pre-build GraphQL test client generator invoked by the `GenerateGraphQLTestModel` MSBuild target in `RxDBDotNet.Tests.csproj`.
@@ -21,7 +22,7 @@ Repository guide for contributors and coding agents working in `Ziptility/RxDBDo
   - `example/docker-compose.yml`: Local SQL Server 2022 (`127.0.0.1:1146`) and Redis 7 (`localhost:6380`).
   - `example/LiveDocs.GraphQLApi/`: .NET 8 GraphQL reference backend (`http://localhost:5414/graphql`, `/health`).
   - `example/livedocs-client/`: Next.js + RxDB reference frontend (`http://localhost:3000`).
-- `formal/replication-protocol/`: TLA+ formal specification (`RxDBReplicationProtocol.tla`), verified safe model (`Protocol.cfg`), five contract-boundary counterexamples (`Finding*.cfg`), and protocol documentation.
+- `formal/replication-protocol/`: Shared TLA+ core (`RxDBReplicationCore.tla`), full protocol model (`RxDBReplicationProtocol.tla`), verified safe model (`Protocol.cfg`), five contract-boundary counterexamples (`Finding*.cfg`), TLC trace-validation wrapper (`TraceValidation.tla`, `TraceValidation.cfg`), and protocol documentation.
 - `scripts/`:
   - `scripts/check-nuget-lockfiles.py` (+ `test_check_nuget_lockfiles.py`): Enforces a 1-to-1 bijection between tracked `.csproj` and canonical `packages.lock.json` files.
   - `scripts/check-tracked-secrets.py` (+ `test_check_tracked_secrets.py`): Fail-closed scanner preventing secret-shaped data in tracked files.
@@ -29,6 +30,7 @@ Repository guide for contributors and coding agents working in `Ziptility/RxDBDo
   - `scripts/check-python-hygiene.py` (+ `test_check_python_hygiene.py`): Fail-closed Python 3.10+ stdlib-only `py_compile` and AST hygiene gate across `scripts/**/*.py` (rejects vacuous assertions, swallowed `AssertionError`, unseeded `random.*` calls, and `importlib.util.module_from_spec` calls missing `sys.modules` registration before `exec_module`).
   - `scripts/test_workflows_security.py`: Cross-workflow static concurrency, minimal-permissions, SHA-pinning, `persist-credentials: false`, zero-`run:`-interpolation, and caller/callee non-deadlock guards across all `.github/workflows/*.yml` files.
   - `scripts/check_tla.sh` (+ `test_check_tla.py`): Deterministic TLC verification of `Protocol.cfg` and all five `Finding*.cfg` counterexamples.
+  - `scripts/validate_tla_traces.py` (+ `test_validate_tla_traces.py`): Deterministic NDJSON-to-TLA+ loader and fail-closed TLC trace validator replaying recorded runtime traces against `TraceValidation.tla`.
 - `docs/`: User-facing guides (`getting-started.md`, `authentication-and-subscriptions.md`, `security-model.md`, `checkpoint-precision.md`, `formal-verification.md`, `migration-v1-to-v2.md`).
 - `.agents/skills/`: Portable workflow runbooks for verification, formal verification, and releases.
 
@@ -143,7 +145,7 @@ npm run build
 - **Red/Green TDD for bug fixes:** Write a failing reproduction test in the appropriate layer (unit, `CsCheck` property, or real SQL Server/Redis integration test) before changing production code, observe the red failure, implement the fix, and verify green.
 - **Real infrastructure for integration behavior:** Never replace SQL Server or Redis integration coverage with custom in-memory SQL or broker emulators. Use `[Collection("DockerSetup")]` for database pagination, concurrency, and live Redis subscription tests.
 - **Deterministic property tests:** `CsCheck` tests must pin deterministic seeds (`seed: "..."`, `threads: 1`) and include reachability witnesses asserting every modeled edge case actually executed.
-- **Keep TLA+ synchronized with protocol code:** Any change to checkpoint ordering/precision, push conflict detection, authorization ordering, or subscription filtering MUST update `formal/replication-protocol/RxDBReplicationProtocol.tla` (and configs/docs if parameters or properties change) and pass `./scripts/check_tla.sh`.
+- **Keep TLA+ synchronized with protocol code:** Any change to checkpoint ordering/precision, push conflict detection, authorization ordering, or subscription filtering MUST update `formal/replication-protocol/RxDBReplicationCore.tla` / `RxDBReplicationProtocol.tla` (and `TraceValidation.tla`/configs/docs as needed) and pass `./scripts/check_tla.sh`.
 
 ## Public OSS Hygiene & Releases
 

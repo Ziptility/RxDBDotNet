@@ -103,7 +103,7 @@ namespace RxDBVerifyCore.Iso8601
     | some off => some ([], off)
     | none => none
 
-@[expose] def parseIso8601UtcTicks (s : String) : Option Nat :=
+@[expose, noinline] def parseIso8601UtcTicks (s : String) : Option Nat :=
   match s.toList with
   | y1 :: y2 :: y3 :: y4 :: '-' :: mo1 :: mo2 :: '-' :: d1 :: d2 :: sep ::
       h1 :: h2 :: ':' :: mi1 :: mi2 :: ':' :: s1 :: s2 :: rest =>

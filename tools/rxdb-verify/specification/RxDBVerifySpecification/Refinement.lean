@@ -1,5 +1,6 @@
 module
 
+public import LeanIntent.Execution
 public import RxDBVerifyCore
 public import RxDBVerifySpecification.Deliverables
 
@@ -1125,5 +1126,26 @@ theorem checkTlcOutcome_meets :
 @[expose] def tlcOutcomeImpl : Implementation tlcOutcomeDeliverable where
   subject := RxDBVerifyCore.TlcOutcome.checkTlcOutcome
   meets := checkTlcOutcome_meets
+
+@[expose] def iso8601Runs : Runs iso8601Deliverable where
+  executable := `«rxdb-verify»
+
+@[expose] def cliPathRuns : Runs cliPathDeliverable where
+  executable := `«rxdb-verify»
+
+@[expose] def tlaIdentRuns : Runs tlaIdentDeliverable where
+  executable := `«rxdb-verify»
+
+@[expose] def ordinalCompressRuns : Runs ordinalCompressDeliverable where
+  executable := `«rxdb-verify»
+
+@[expose] def tickCompressRuns : Runs tickCompressDeliverable where
+  executable := `«rxdb-verify»
+
+@[expose] def assumedVersionRuns : Runs assumedVersionDeliverable where
+  executable := `«rxdb-verify»
+
+@[expose] def tlcOutcomeRuns : Runs tlcOutcomeDeliverable where
+  executable := `«rxdb-verify»
 
 end RxDBVerifySpecification.Refinement

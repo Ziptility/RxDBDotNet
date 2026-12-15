@@ -18,7 +18,7 @@ namespace RxDBVerifyCore.Compress
   | [] => []
   | x :: xs => insertSortedStr x (sortDedupStr xs)
 
-@[expose] def compressOrdinals (xs : List String) : List (String × Nat) :=
+@[expose, noinline] def compressOrdinals (xs : List String) : List (String × Nat) :=
   let ys := sortDedupStr xs
   ys.zip (List.range' 1 ys.length)
 
@@ -36,7 +36,7 @@ namespace RxDBVerifyCore.Compress
   | [] => []
   | x :: xs => insertSortedNat x (sortDedupNat xs)
 
-@[expose] def compressTicks (xs : List Nat) : List (Nat × Nat) :=
+@[expose, noinline] def compressTicks (xs : List Nat) : List (Nat × Nat) :=
   let ys := sortDedupNat xs
   ys.zip (List.range' 1 ys.length)
 

@@ -1,5 +1,5 @@
 name = "rxdb-verify"
-defaultTargets = ["RxDBVerifyCore"]
+defaultTargets = ["RxDBVerifyCore", "RxDBVerifyCLI"]
 lintDriver = "regula/lint"
 lintDriverArgs = ["standard-logical"]
 
@@ -21,3 +21,11 @@ linter.extra.unreachableTactic = true
 [[lean_lib]]
 name = "RxDBVerifyCore"
 globs = ["RxDBVerifyCore", "RxDBVerifyCore.+"]
+
+[[lean_lib]]
+name = "RxDBVerifyCLI"
+globs = ["RxDBVerifyCLI", "RxDBVerifyCLI.+"]
+
+[[lean_exe]]
+name = "rxdb-verify"
+root = "RxDBVerifyCLI"

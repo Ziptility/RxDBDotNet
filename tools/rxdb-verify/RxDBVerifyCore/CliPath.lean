@@ -36,7 +36,7 @@ namespace RxDBVerifyCore.CliPath
     if allowTrailing then some revRest.reverse else none
   | _ => some cs
 
-@[expose] def isValidCliPath (allowTrailing : Bool) (s : String) : Bool :=
+@[expose, noinline] def isValidCliPath (allowTrailing : Bool) (s : String) : Bool :=
   let cs := s.toList
   match cs.head?, cs.getLast? with
   | some first, some last =>

@@ -21,7 +21,7 @@ namespace RxDBVerifyCore.TlcOutcome
   , "NoSkippedDocumentAcrossTies"
   ]
 
-@[expose] def checkTlcOutcome (expectFailure : Option String) (exitCode : Int)
+@[expose, noinline] def checkTlcOutcome (expectFailure : Option String) (exitCode : Int)
     (stdout : String) : Bool :=
   match expectFailure with
   | none =>

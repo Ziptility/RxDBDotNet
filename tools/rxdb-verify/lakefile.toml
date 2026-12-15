@@ -20,4 +20,4 @@ linter.extra.unreachableTactic = true
 
 [[lean_lib]]
 name = "RxDBVerifyCore"
-globs = ["RxDBVerifyCore.+"]
+globs = ["RxDBVerifyCore", "RxDBVerifyCore.+"]

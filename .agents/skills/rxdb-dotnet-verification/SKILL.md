@@ -78,15 +78,25 @@ python3 -B scripts/check_coverage.py
 - Tests must exercise only the public API surface (never direct resolver/scalar instantiation or mocked `IResolverContext`). Remove unreachable dead code instead of adding implementation-detail tests.
 - If an earlier run changed the example database schema, recreate the reusable `rxdbdotnet_test_db` and `rxdbdotnet_test_redis` containers before re-running.
 
-## 4. TLA+ / TLC Formal Verification
+## 4. TLA+ / TLC & Lean 4 Formal Verification
 
 ```bash
 python3 -B -m unittest scripts/test_check_tla.py
 ./scripts/check_tla.sh
-python3 -B -m unittest scripts/test_validate_tla_traces.py
+(cd tools/rxdb-verify && lake build --wfail && lake build --wfail rxdb-verify && lake lint)
+(cd tools/rxdb-verify/specification && lake build --wfail && lake lint && \
+  lake exe lean-intent/lean-intent check --parent .. \
+    --exclude-module RxDBVerifyCore.Iso8601 \
+    --exclude-module RxDBVerifyCore.CliPath \
+    --exclude-module RxDBVerifyCore.TlaIdent \
+    --exclude-module RxDBVerifyCore.Compress \
+    --exclude-module RxDBVerifyCore.AssumedVersion \
+    --exclude-module RxDBVerifyCore.TlcOutcome \
+    --strict --no-awaiting --require-confirmation)
+no-comments check --base-ref origin/main --bootstrap
 ```
 
-Verify `Protocol.cfg` passes with zero errors, all five `Finding*.cfg` counterexample configurations report their expected invariant or temporal property violations, and the trace-validator unit/TLC checks pass. See `.agents/skills/rxdb-dotnet-formal-verification/SKILL.md` for running live runtime trace validation (`RXDB_REQUIRE_TLC_TRACE_VALIDATION=1`).
+Verify `Protocol.cfg` passes with zero errors, all five `Finding*.cfg` counterexample configurations report their expected invariant or temporal property violations, and all Lean 4 `tools/rxdb-verify/` gates (`regula`, `lean-intent` `executed=7`, `0` comments) pass. See `.agents/skills/rxdb-dotnet-formal-verification/SKILL.md` for running live runtime trace validation (`RXDB_REQUIRE_TLC_TRACE_VALIDATION=1`).
 
 ## 5. Example Client Build & Dependency Audit
 

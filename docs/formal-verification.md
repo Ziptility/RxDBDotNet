@@ -74,18 +74,28 @@ Model checking alone verifies the abstract TLA+ protocol model; **TLC trace vali
 
 - **Zero-overhead-when-disabled hooks:** `RxDBDotNet.Diagnostics.ReplicationDiagnostics` (`"RxDBDotNet.Replication"`) and `RxDBDotNet.SqlServer.SqlServerReplicationDiagnostics` (`"RxDBDotNet.SqlServer.Replication"`) emit strongly-typed immutable diagnostic payloads only when a `DiagnosticListener` observer is attached (keeping `ReplicationDiagnostics.CurrentPushId` `null` when disabled).
 - **Representative validated scenarios (`tests/RxDBDotNet.Tests/TraceValidation/`):** Tie-group 7-digit pulls, push read-authorization denial, mixed-batch partial-write denial, deterministic concurrent `RowVersion` TOCTOU barrier races + retry, SQL Server RCSI `MIN_ACTIVE_ROWVERSION()` pull visibility, and topic-filtered + unfiltered subscriptions.
-- **Fail-closed negative regression checks:** `TlaTraceValidationTests` mutates live recorded traces (injecting lost committed updates, unauthorized disclosures, partial batch writes, out-of-scope subscription deliveries, and truncated checkpoints) and asserts TLC rejects each tampered trace on its exact expected invariant; `scripts/test_validate_tla_traces.py` exercises synthetic tampered traces covering all five invariants plus premature RCSI pulls (`Deadlock`), alongside fail-closed schema, path, and SHA-256 boundary checks.
+- **Verified Lean 4 trace validator (`tools/rxdb-verify/`, `rxdb-verify tla-trace`):** Replaces Python trace validation with a pure stdlib Lean `v4.36.0` CLI whose seven core verification sub-contracts (`RxDBVerifyCore`) are formally specified, blind-compared, owner-confirmed, proved, and checked for compiled-IR reachability (`executed=7`) in [`tools/rxdb-verify/specification/`](../tools/rxdb-verify/specification/confirmation.md), audited by `regula` (`standard-logical`), locked to `0` comments (`lean-no-comments`), and documented in [`tools/rxdb-verify/specification/tcb-audit.md`](../tools/rxdb-verify/specification/tcb-audit.md).
+- **Fail-closed negative regression checks:** `TlaTraceValidationTests` mutates live recorded traces (injecting lost committed updates, unauthorized disclosures, partial batch writes, out-of-scope subscription deliveries, and truncated checkpoints) and asserts `rxdb-verify tla-trace` + TLC rejects each tampered trace on its exact expected invariant; CI runs `RXDB_REQUIRE_TLC_TRACE_VALIDATION=1` inline in `build-and-test-pr` with Java 17 and SHA-256-verified `tla2tools-v1.7.4.jar`.
 
-Run the trace-validation tests locally (after `./scripts/check_tla.sh` caches pinned `tla2tools.jar`; the filter below runs both `TlaTraceValidationTests` and Docker-backed `SqlServerTlaTraceValidationTests`—use `FullyQualifiedName~TraceValidation.TlaTraceValidationTests` to run only the non-Docker GraphQL trace tests):
+Run the Lean 4 validator gates and live trace-validation tests locally (requires Lean `v4.36.0` per `tools/rxdb-verify/lean-toolchain` and `./scripts/check_tla.sh` to cache pinned `tla2tools.jar`; the filter below runs both `TlaTraceValidationTests` and Docker-backed `SqlServerTlaTraceValidationTests`—use `FullyQualifiedName~TraceValidation.TlaTraceValidationTests` to run only the non-Docker GraphQL trace tests):
 
 ```bash
-python3 -B -m unittest scripts/test_validate_tla_traces.py
+(cd tools/rxdb-verify && lake build --wfail && lake build --wfail rxdb-verify && lake lint)
+(cd tools/rxdb-verify/specification && lake build --wfail && lake lint && \
+  lake exe lean-intent/lean-intent check --parent .. \
+    --exclude-module RxDBVerifyCore.Iso8601 \
+    --exclude-module RxDBVerifyCore.CliPath \
+    --exclude-module RxDBVerifyCore.TlaIdent \
+    --exclude-module RxDBVerifyCore.Compress \
+    --exclude-module RxDBVerifyCore.AssumedVersion \
+    --exclude-module RxDBVerifyCore.TlcOutcome \
+    --strict --no-awaiting --require-confirmation)
 RXDB_REQUIRE_TLC_TRACE_VALIDATION=1 dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
   --configuration Release \
   --filter "FullyQualifiedName~TlaTraceValidationTests"
 ```
 
-Set `RXDB_TRACE_OUTPUT_DIR=/path/to/dir` during `dotnet test` to export valid recorded NDJSON traces for standalone validation with `python3 -B scripts/validate_tla_traces.py <trace.ndjson>`.
+Set `RXDB_TRACE_OUTPUT_DIR=/path/to/dir` during `dotnet test` to export valid recorded NDJSON traces for standalone validation with `tools/rxdb-verify/.lake/build/bin/rxdb-verify tla-trace <trace.ndjson>`.
 
 ## Property-Based Testing (`CsCheck`)
 

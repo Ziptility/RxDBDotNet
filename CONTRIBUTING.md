@@ -12,7 +12,8 @@ All participants are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md
 
 - **.NET 8.0 SDK** (`global.json` pins the minimum SDK version)
 - **Python 3.10+** (for repository hygiene and workflow guard scripts)
-- **JDK 17+** (for TLA+/TLC formal verification via `./scripts/check_tla.sh`)
+- **JDK 17+** (for TLA+/TLC formal verification via `./scripts/check_tla.sh` and inline TLC trace validation)
+- **Lean 4** (pinned in `tools/rxdb-verify/lean-toolchain`, for building and verifying `rxdb-verify`)
 - **Docker** (or a compatible container runtime, for SQL Server & Redis integration tests and the example app)
 - **Node.js 22+ & npm** (for workflow tests in `scripts/test_triage_workflow.py` and `example/livedocs-client`)
 
@@ -22,7 +23,7 @@ All participants are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md
 2. Create a short-lived branch from `main`.
 3. For bug fixes, write a failing reproduction test first (Red/Green TDD) in the appropriate test layer (unit, `CsCheck` property, or real SQL Server/Redis integration test).
 4. Implement your change and update relevant documentation (`README.md`, `docs/`, `CHANGELOG.md`, XML doc comments).
-5. If your change affects replication protocol, checkpointing, authorization, or subscription semantics, update the TLA+ specification under `formal/replication-protocol/` (`RxDBReplicationCore.tla`, `RxDBReplicationProtocol.tla`, and `TraceValidation.tla`/configs/docs as needed) and verify with `./scripts/check_tla.sh` and `python3 -B -m unittest scripts/test_validate_tla_traces.py`.
+5. If your change affects replication protocol, checkpointing, authorization, or subscription semantics, update the TLA+ specification under `formal/replication-protocol/` (`RxDBReplicationCore.tla`, `RxDBReplicationProtocol.tla`, and `TraceValidation.tla`/configs/docs as needed) and verify with `./scripts/check_tla.sh`, the Lean 4 `tools/rxdb-verify/` gates, and `RXDB_REQUIRE_TLC_TRACE_VALIDATION=1 dotnet test`.
 6. Sign every commit (`git commit -S`) — branch protection on `main` enforces signed commits.
 7. Open a pull request against `main` using a [Conventional Commits](https://www.conventionalcommits.org/) title (e.g., `feat: ...`, `fix: ...`, `docs: ...`, `fix!: ...` for breaking changes). Pull requests are squash-merged, so the PR title becomes the commit message on `main`, and pull requests from forks or non-maintainer authors require maintainer approval on the current `HEAD` commit (see [GOVERNANCE.md](GOVERNANCE.md#merge--quality-gates)).
 
@@ -58,10 +59,19 @@ dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
   --settings coverlet.runsettings
 python3 -B scripts/check_coverage.py
 
-# 4. Formal protocol verification (TLA+ / TLC)
+# 4. Formal protocol verification (TLA+ / TLC and Lean 4 rxdb-verify)
 python3 -B -m unittest scripts/test_check_tla.py
 ./scripts/check_tla.sh
-python3 -B -m unittest scripts/test_validate_tla_traces.py
+(cd tools/rxdb-verify && lake build --wfail && lake build --wfail rxdb-verify && lake lint)
+(cd tools/rxdb-verify/specification && lake build --wfail && lake lint && \
+  lake exe lean-intent/lean-intent check --parent .. \
+    --exclude-module RxDBVerifyCore.Iso8601 \
+    --exclude-module RxDBVerifyCore.CliPath \
+    --exclude-module RxDBVerifyCore.TlaIdent \
+    --exclude-module RxDBVerifyCore.Compress \
+    --exclude-module RxDBVerifyCore.AssumedVersion \
+    --exclude-module RxDBVerifyCore.TlcOutcome \
+    --strict --no-awaiting --require-confirmation)
 ```
 
 If you changed `example/livedocs-client`:

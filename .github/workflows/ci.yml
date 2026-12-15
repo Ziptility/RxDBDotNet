@@ -90,6 +90,74 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Setup Java for inline TLC trace validation
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Cache pinned tla2tools.jar
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tla2tools-cache/tla2tools-v1.7.4.jar
+          key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+
+      - name: Ensure SHA-256-verified tla2tools.jar for inline TLC trace validation
+        env:
+          TLA2TOOLS_CACHE: ${{ runner.temp }}/tla2tools-cache/tla2tools-v1.7.4.jar
+        run: |
+          set -euo pipefail
+          TLA_SHA="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+          mkdir -p "$(dirname -- "$TLA2TOOLS_CACHE")"
+          if [ ! -f "$TLA2TOOLS_CACHE" ]; then
+            TMP_JAR="${TLA2TOOLS_CACHE}.tmp.$$"
+            curl -sSfL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2 \
+              -o "$TMP_JAR" \
+              "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+            printf '%s  %s\n' "$TLA_SHA" "$TMP_JAR" | sha256sum --check --strict
+            mv -f "$TMP_JAR" "$TLA2TOOLS_CACHE"
+          else
+            test ! -L "$TLA2TOOLS_CACHE"
+            printf '%s  %s\n' "$TLA_SHA" "$TLA2TOOLS_CACHE" | sha256sum --check --strict
+          fi
+
+      - name: Install Lean 4 toolchain with SHA-256 verification
+        run: |
+          set -euo pipefail
+          V="4.36.0"
+          EXPECTED="leanprover/lean4:v$V"
+          for tf in tools/rxdb-verify/lean-toolchain tools/rxdb-verify/specification/lean-toolchain; do
+            test -f "$tf" && test ! -L "$tf"
+            TOOLCHAIN="$(tr -d '[:space:]' < "$tf")"
+            [ "$TOOLCHAIN" = "$EXPECTED" ] || {
+              echo "unexpected $tf '$TOOLCHAIN'; expected '$EXPECTED'" >&2
+              exit 1
+            }
+          done
+          PKG="lean-$V-linux"
+          SHA="92a996be487b48e1c2f2985be6b150490475c94d02f5a5e26665a9dab780902a"
+          curl -sSfL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 \
+            -o "$RUNNER_TEMP/lean.zip" \
+            "https://github.com/leanprover/lean4/releases/download/v$V/$PKG.zip"
+          printf '%s  %s\n' "$SHA" "$RUNNER_TEMP/lean.zip" | sha256sum --check --strict
+          unzip -q "$RUNNER_TEMP/lean.zip" -d "$RUNNER_TEMP"
+          rm -f "$RUNNER_TEMP/lean.zip"
+          echo "$RUNNER_TEMP/$PKG/bin" >> "$GITHUB_PATH"
+
+      - name: Cache rxdb-verify Lean build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tools/rxdb-verify/.lake
+          key: rxdb-verify-${{ runner.os }}-${{ hashFiles('tools/rxdb-verify/lean-toolchain', 'tools/rxdb-verify/lakefile.toml', 'tools/rxdb-verify/lake-manifest.json', 'tools/rxdb-verify/RxDBVerifyCore/**', 'tools/rxdb-verify/RxDBVerifyCLI/**', 'tools/rxdb-verify/RxDBVerifyCLI.lean') }}
+          restore-keys: |
+            rxdb-verify-${{ runner.os }}-${{ hashFiles('tools/rxdb-verify/lean-toolchain', 'tools/rxdb-verify/lake-manifest.json') }}-
+
+      - name: Build Lean rxdb-verify CLI
+        run: |
+          set -euo pipefail
+          cd tools/rxdb-verify
+          lake build --wfail rxdb-verify
+
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -127,6 +195,9 @@ jobs:
           rm -rf ./artifacts/nuget-check
 
       - name: Run tests with coverage
+        env:
+          RXDB_REQUIRE_TLC_TRACE_VALIDATION: "1"
+          TLA2TOOLS_CACHE: ${{ runner.temp }}/tla2tools-cache/tla2tools-v1.7.4.jar
         run: |
           rm -rf ./tests/RxDBDotNet.Tests/TestResults
           dotnet test ./tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
@@ -156,7 +227,7 @@ jobs:
   verify-tla:
     name: verify-tla
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: read
 
@@ -189,7 +260,115 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.checkout-target.outputs.target }}
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Ensure origin/main ref exists for ratchet checks
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify --quiet 'origin/main^{commit}'; then
+            git fetch --no-tags origin main:refs/remotes/origin/main
+          fi
+
+      - name: Install Lean 4 toolchain with SHA-256 verification
+        run: |
+          set -euo pipefail
+          V="4.36.0"
+          EXPECTED="leanprover/lean4:v$V"
+          for tf in tools/rxdb-verify/lean-toolchain tools/rxdb-verify/specification/lean-toolchain; do
+            test -f "$tf" && test ! -L "$tf"
+            TOOLCHAIN="$(tr -d '[:space:]' < "$tf")"
+            [ "$TOOLCHAIN" = "$EXPECTED" ] || {
+              echo "unexpected $tf '$TOOLCHAIN'; expected '$EXPECTED'" >&2
+              exit 1
+            }
+          done
+          PKG="lean-$V-linux"
+          SHA="92a996be487b48e1c2f2985be6b150490475c94d02f5a5e26665a9dab780902a"
+          curl -sSfL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 \
+            -o "$RUNNER_TEMP/lean.zip" \
+            "https://github.com/leanprover/lean4/releases/download/v$V/$PKG.zip"
+          printf '%s  %s\n' "$SHA" "$RUNNER_TEMP/lean.zip" | sha256sum --check --strict
+          unzip -q "$RUNNER_TEMP/lean.zip" -d "$RUNNER_TEMP"
+          rm -f "$RUNNER_TEMP/lean.zip"
+          echo "$RUNNER_TEMP/$PKG/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Lean 4 verification workspaces
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            tools/rxdb-verify/.lake
+            tools/rxdb-verify/specification/.lake
+          key: rxdb-verify-full-${{ runner.os }}-${{ hashFiles('tools/rxdb-verify/lean-toolchain', 'tools/rxdb-verify/lakefile.toml', 'tools/rxdb-verify/lake-manifest.json', 'tools/rxdb-verify/specification/lakefile.toml', 'tools/rxdb-verify/specification/lake-manifest.json') }}
+
+      - name: Build and verify Lean rxdb-verify core, CLI, and isolated specification
+        run: |
+          set -euo pipefail
+          (
+            cd tools/rxdb-verify
+            lake build --wfail
+            lake build --wfail rxdb-verify
+            env -u REGULA_FULL lake lint
+          )
+          (
+            cd tools/rxdb-verify/specification
+            lake build --wfail
+            env -u REGULA_FULL lake lint
+            lake exe lean-intent/lean-intent check \
+              --parent .. \
+              --exclude-module RxDBVerifyCore.Iso8601 \
+              --exclude-module RxDBVerifyCore.CliPath \
+              --exclude-module RxDBVerifyCore.TlaIdent \
+              --exclude-module RxDBVerifyCore.Compress \
+              --exclude-module RxDBVerifyCore.AssumedVersion \
+              --exclude-module RxDBVerifyCore.TlcOutcome \
+              --strict \
+              --no-awaiting \
+              --require-confirmation
+          )
+
+      - name: Enforce zero Lean comments with SHA-256-verified lean-no-comments
+        run: |
+          set -euo pipefail
+          PIN="tools/rxdb-verify/no-comments.pin"
+          test -f "$PIN" && test ! -L "$PIN"
+          NC_VER=""
+          NC_DARWIN_SHA=""
+          NC_LINUX_SHA=""
+          while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in
+              VERSION=*)
+                [ -z "$NC_VER" ] || { echo "Duplicate VERSION in $PIN" >&2; exit 1; }
+                NC_VER="${line#VERSION=}" ;;
+              DARWIN_ARM64_SHA256=*)
+                [ -z "$NC_DARWIN_SHA" ] || { echo "Duplicate DARWIN_ARM64_SHA256 in $PIN" >&2; exit 1; }
+                NC_DARWIN_SHA="${line#DARWIN_ARM64_SHA256=}" ;;
+              LINUX_X86_64_SHA256=*)
+                [ -z "$NC_LINUX_SHA" ] || { echo "Duplicate LINUX_X86_64_SHA256 in $PIN" >&2; exit 1; }
+                NC_LINUX_SHA="${line#LINUX_X86_64_SHA256=}" ;;
+              *)
+                echo "Unexpected line in $PIN: $line" >&2
+                exit 1 ;;
+            esac
+          done < "$PIN"
+          if [[ ! "$NC_VER" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Invalid VERSION in $PIN: $NC_VER" >&2
+            exit 1
+          fi
+          if [[ ! "$NC_DARWIN_SHA" =~ ^[0-9a-f]{64}$ ]] || [[ ! "$NC_LINUX_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid SHA-256 digest in $PIN" >&2
+            exit 1
+          fi
+          NC_BIN="${RUNNER_TEMP}/no-comments"
+          curl -sSfL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 --retry 2 --retry-delay 2 \
+            -o "$NC_BIN" \
+            "https://github.com/rbeauchamp/lean-no-comments/releases/download/${NC_VER}/no-comments-linux-x86_64"
+          printf '%s  %s\n' "$NC_LINUX_SHA" "$NC_BIN" | sha256sum --check --strict
+          chmod 0755 "$NC_BIN"
+          "$NC_BIN" check --base-ref origin/main --bootstrap
+          INV_OUT="$("$NC_BIN" inventory)"
+          printf '%s\n' "$INV_OUT"
+          grep -Fq "0 comment(s), 0 line(s)" <<< "$INV_OUT"
 
       - name: Setup Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

@@ -101,14 +101,23 @@ To close the spec-to-code gap between `RxDBReplicationProtocol.tla` and the live
 - **Opt-in runtime diagnostic listeners (zero overhead when disabled):**
   - `RxDBDotNet.Diagnostics.ReplicationDiagnostics` (`DiagnosticListener` `"RxDBDotNet.Replication"`) exposes `CurrentPushId` (`null` when disabled) and emits structured protocol transitions (`PullCompleted`, `PushAuthorizationFailed`, `PushCategorized`, `PushApplied`, `PushCommitted` after `ExecutePushAsync` or its fallback completes, `PushConcurrencyConflict`, `SubscriptionDelivered`) only when an observer subscribes.
   - `RxDBDotNet.SqlServer.SqlServerReplicationDiagnostics` (`DiagnosticListener` `"RxDBDotNet.SqlServer.Replication"`) emits post-commit SQL Server `SYSDATETIMEOFFSET()` timestamps + `RowVersion` snapshots (`PushCommitted`, before subscription publication) and concurrency transaction rollbacks (`PushRolledBack` on `rowversion` mismatches, missing-entity `DocumentConcurrencyException`, or duplicate-create unique-key conflicts).
-- **Deterministic NDJSON-to-TLA+ validator (`scripts/validate_tla_traces.py`):** Translates recorded NDJSON traces (preserving exact GUID ordinal order and 7-digit sub-millisecond UTC tick ordering, with millisecond fallback only for GraphQL `assumedMasterState.updatedAt`) into a temporary `TraceData.tla` module and replays them through pinned `tla2tools.jar v1.7.4` against `TraceValidation.tla` / `TraceValidation.cfg` with `CHECK_DEADLOCK TRUE`, `TraceTypeOK`, all five protocol safety invariants, and `TraceReachedEnd`. Supports `--translate-only`, `--spec-dir`, `--tla-jar`, and `--expect-failure <Deadlock|TraceReachedEnd|InvariantName>`.
+- **Verified Lean 4 NDJSON-to-TLA+ validator (`tools/rxdb-verify/`, `rxdb-verify tla-trace`):** Pure stdlib Lean 4 CLI whose seven core verification sub-contracts (`RxDBVerifyCore`: ISO-8601 100ns UTC tick parsing, canonical CLI/env path acceptance, safe TLA+ identifier acceptance, ordinal string compression, monotonic tick compression, assumed-version resolution with millisecond-aligned-only fallback, and TLC exit-code/diagnostic classification) are formally specified and proved in `tools/rxdb-verify/specification/` (`lean-intent` strict execution check `executed=7`, `regula standard-logical`, `0` Lean comments, and `hard-to-vary` `FORMAL_PROOF` TCB audit). Translates recorded NDJSON traces into a temporary `TraceData.tla` module and replays them through pinned `tla2tools.jar v1.7.4` (SHA-256 verified in pure Lean) against `TraceValidation.tla` / `TraceValidation.cfg` with `CHECK_DEADLOCK TRUE`, `TraceTypeOK`, all five protocol safety invariants, and `TraceReachedEnd`. Supports `--translate-only`, `--spec-dir`, `--tla-jar`, and `--expect-failure <Deadlock|TraceReachedEnd|InvariantName>`.
 - **Running trace validation locally** (after `./scripts/check_tla.sh` caches pinned `tla2tools.jar`; the `dotnet test` filter below includes Docker-backed `SqlServerTlaTraceValidationTests`—use `FullyQualifiedName~TraceValidation.TlaTraceValidationTests` for non-Docker GraphQL trace tests only):
 
 ```bash
-python3 -B -m unittest scripts/test_validate_tla_traces.py
+(cd tools/rxdb-verify && lake build --wfail && lake build --wfail rxdb-verify && lake lint)
+(cd tools/rxdb-verify/specification && lake build --wfail && lake lint && \
+  lake exe lean-intent/lean-intent check --parent .. \
+    --exclude-module RxDBVerifyCore.Iso8601 \
+    --exclude-module RxDBVerifyCore.CliPath \
+    --exclude-module RxDBVerifyCore.TlaIdent \
+    --exclude-module RxDBVerifyCore.Compress \
+    --exclude-module RxDBVerifyCore.AssumedVersion \
+    --exclude-module RxDBVerifyCore.TlcOutcome \
+    --strict --no-awaiting --require-confirmation)
 RXDB_REQUIRE_TLC_TRACE_VALIDATION=1 dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
   --configuration Release \
   --filter "FullyQualifiedName~TlaTraceValidationTests"
 ```
 
-Pass `--expect-failure <Deadlock|TraceReachedEnd|InvariantName>` to `scripts/validate_tla_traces.py` to confirm synthetic tampered traces (lost committed updates, unauthorized conflict disclosure, out-of-scope subscription delivery, partial batch writes, truncated checkpoints, or RCSI premature pulls) are rejected fail-closed by TLC.
+Pass `--expect-failure <Deadlock|TraceReachedEnd|InvariantName>` to `tools/rxdb-verify/.lake/build/bin/rxdb-verify tla-trace` to confirm synthetic tampered traces (lost committed updates, unauthorized conflict disclosure, out-of-scope subscription delivery, partial batch writes, truncated checkpoints, or RCSI premature pulls) are rejected fail-closed by TLC.

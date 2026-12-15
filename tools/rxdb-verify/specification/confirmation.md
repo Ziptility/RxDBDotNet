@@ -2,7 +2,7 @@
 
 ## Revision & Status
 
-- **Status:** **CONFIRMED BY OWNER (2026-12-15)** — ready for Checkpoint 2 implementation (`RxDBVerifyCore` + `Meets` proofs + `RxDBVerifyCLI` + `hard-to-vary` `FORMAL_PROOF` TCB audit).
+- **Status:** **CHECKPOINT 2 COMPLETE (2026-12-15)** — Owner-confirmed specification (`confirmed_answers=9`), all 7 `RxDBVerifyCore` implementations proved against their records (`implemented=7, awaiting=0`), pure stdlib `RxDBVerifyCLI` (`rxdb-verify tla-trace`) reaching all 7 implementations in compiled IR (`executed=7`), `regula standard-logical` passing across both packages (`14` root modules / `880` constants, `11` spec modules / `1,489` constants), `0` comments across all `25` `.lean` files, and `hard-to-vary` `FORMAL_PROOF` TCB audit (`VERIFIED 5/5`, `1/3` repair rounds) recorded in [tcb-audit.md](tcb-audit.md).
 - **Specification revision commit:** `fbf4766401b94b88432608ee90e0403a252fdd26` (owner confirmation recorded in `RxDBVerifySpecification.OwnersLog` via `lake exe lean-intent/lean-intent answer`, passing `lean-intent check --parent .. --require-confirmation` with `confirmed_answers=9`).
 - **Declared specification package:** `rxdb_verify_specification` (`tools/rxdb-verify/specification/`, Lean `v4.36.0`, `lean-intent v0.8.0`, `regula v0.19.1`, `lean-no-comments v0.6.0`).
 - **Declared deliverables (all 7 in `RxDBVerifySpecification.Deliverables`):**
@@ -27,9 +27,9 @@
 
 ---
 
-## System-Contract Plain-English Restatement (Pending Owner Confirmation)
+## System-Contract Plain-English Restatement (Owner-Confirmed 2026-12-15)
 
-`rxdb-verify tla-trace` replaces the Python trace validator with a formally specified, proved, pure stdlib Lean 4 CLI whose verified pure core (`RxDBVerifyCore`) implements the seven deterministic sub-contracts below, wrapped by a thin audited IO shell (`RxDBVerifyCLI`) that enforces regular-file/`O_NOFOLLOW`/size bounds, verifies the SHA-256 of `tla2tools-v1.7.4.jar`, renders `TraceData.tla` into a fresh temporary workspace, invokes `java -cp <jar> tlc2.TLC`, and validates TLC's exit code and output fail-closed:
+`rxdb-verify tla-trace` replaces the Python trace validator with a formally specified, proved, pure stdlib Lean 4 CLI whose verified pure core (`RxDBVerifyCore`) implements the seven deterministic sub-contracts below, wrapped by a thin audited IO shell (`RxDBVerifyCLI`) that enforces regular non-symlink file checks (`lstat` before/after read) and size bounds, parses strict RFC 8259 JSON without duplicate keys, verifies the SHA-256 of `tla2tools-v1.7.4.jar` in pure Lean, renders `TraceData.tla` into a fresh temporary workspace, invokes `java -cp <jar> tlc2.TLC`, and validates TLC's exit code and output fail-closed:
 
 1. **ISO-8601 100ns UTC tick parsing (`iso8601Record`):** Maps every string `s` to `some ticks` iff `s` is a valid Gregorian ISO-8601 timestamp (`0001..9999`, leap-year checked, `00:00:00..23:59:59`, `0..7` fractional digits, `'Z'`/`'z'` or signed `±HH:MM` within `±14:00`, UTC shift within `0001-01-01T00:00:00Z..9999-12-31T23:59:59.9999999Z`) and `ticks` is its exact 100ns tick count (preserving sub-millisecond precision); otherwise returns `none`. *(Open fork below: RFC 3339 `[Tt]` vs strict uppercase `'T'` only.)*
 2. **Canonical CLI/environment path validation (`cliPathRecord`):** Accepts `(allowTrailing, s)` iff `s` consists of an optional leading `'/'`, one or more non-empty slash-separated segments (none equal to `"."` or `".."`, none containing `'/'`, `'\\'`, or ASCII control characters `< 32` or `127`), an optional trailing `'/'` only when `allowTrailing = true`, and no leading or trailing ASCII whitespace. *(Open fork below: reject bare `"/"` fail-closed vs accept `"/"` when `allowTrailing = true`.)*
@@ -105,17 +105,21 @@ Measured on Apple Silicon macOS with `Lean 4.36.0` (`611c117bfaf7b7ae1cfcf246ce6
 | `lake exe lean-intent/lean-intent check --parent ..` | **Expected Checkpoint 1 fail-closed** | `2.04s` | `842 MiB` | `0` findings in `CodeAudit`, `Implementation`, `Required`, `Execution`, `Axioms`; `19` expected `[CONFIRMATION]` findings (7 unconfirmed restatements, 2 unresolved forks, 10 unsettled consequences). |
 | `lake exe lean-intent/lean-intent render` (all 7) | **PASS** (`7/7`, `4,395` lines total) | `< 15s` | `< 1 GiB` | All 7 rendered cleanly and read back by Lean's parser/elaborator. |
 
-**Open unmeasured items (pending Checkpoint 2 implementation):**
-- `lean-intent check --parent .. --exclude-module RxDBVerifyCore --strict --no-awaiting --require-confirmation` (cannot run until owner confirmation is recorded and `RxDBVerifyCore` / `RxDBVerifyCLI` are implemented).
-- Live `rxdb-verify tla-trace` execution + `RXDB_REQUIRE_TLC_TRACE_VALIDATION=1 dotnet test` timing/RSS and `hard-to-vary` `FORMAL_PROOF` boundary-falsification probes (run in Checkpoint 2).
+**Checkpoint 2 completed measurements (commit `eb16789` + live `TlaTraceValidationTests`):**
+- `lake build --wfail && lake build --wfail rxdb-verify && lake lint` (`tools/rxdb-verify`): **PASS** (`31`/`41` jobs; `regula`: `14 claimed modules and 880 constants`, `pass`).
+- `lake build --wfail && lake lint` (`tools/rxdb-verify/specification`): **PASS** (`90` jobs; `regula`: `11 claimed modules and 1,489 constants`, `pass`).
+- `lake exe lean-intent/lean-intent check --parent .. --exclude-module ... --strict --no-awaiting --require-confirmation`: **PASS** (`modules=11 deliverables=7 confirmed_answers=9 implemented=7 awaiting=0 required_theorems=123 code_audited=1489 executed=7 axiom_checked=1489`).
+- `no-comments check --base-ref origin/main --bootstrap` + `no-comments inventory`: **PASS** (`25 file(s) checked, 0 comment(s), 0 line(s)`).
+- `hard-to-vary` `FORMAL_PROOF` TCB audit (`tcb-audit.md`): **VERIFIED `5/5`** (`1/3` repair rounds after probe `P17_missing_java` surfaced a missing/unexecutable `java` exit-code defect fixed in `RxDBVerifyCLI/TlcRunner.lean`; `34/34` boundary probes green + byte-for-byte `TraceData.tla` parity across 5 traces totaling `13,480` bytes).
+- Live `RXDB_REQUIRE_TLC_TRACE_VALIDATION=1 dotnet test --filter "FullyQualifiedName~TraceValidation.TlaTraceValidationTests"`: **PASS** (`7/7` tests including positive & tampered-negative TLC runs in `6.77s`).
 
 ---
 
 ## Remaining Assumptions & Trust Boundaries
 
 1. **Plain-word glosses (`Deliverables.lean`) and this narrative:** Trusted, not proved; the rendered Lean terms beside each gloss are what Lean's kernel checks.
-2. **Thin IO shell (`RxDBVerifyCLI`) outside `RxDBVerifyCore`:** File system operations (`O_NOFOLLOW`, regular-file check, size cap, temporary directory cleanup), SHA-256 verification of `tla2tools.jar`, JSON parsing (`Lean.Data.Json`), and `java` subprocess execution sit outside the 7 pure functions; their trust boundary will be audited under `hard-to-vary` `FORMAL_PROOF` with isolated boundary-falsification probes in Checkpoint 2.
-3. **`no-comments --bootstrap` transition:** Until `tools/rxdb-verify/comment-ratchet.json` lands on `origin/main`, CI uses `bootstrap: true` (`require-zero: true`), switching cleanly to ratchet-diff mode automatically on subsequent PRs.
+2. **Thin IO shell (`RxDBVerifyCLI`) outside `RxDBVerifyCore`:** Audited as total, safe, panic-free, and comment-free under `regula standard-logical` (`880` constants) and `no-comments`, with explicit TCB boundaries (including the POSIX `lstat`/`fopen`/`lstat` TOCTOU nuance, pure `RxDBVerifyCLI.Json` and `RxDBVerifyCLI.Sha256`, and JVM/TLC `v1.7.4`) documented and active-probed in [tcb-audit.md](tcb-audit.md).
+3. **`no-comments --bootstrap` transition:** Until `tools/rxdb-verify/comment-ratchet.json` lands on `origin/main`, CI runs `no-comments check --base-ref origin/main --bootstrap` alongside `no-comments inventory` (`0 comment(s), 0 line(s)`), transitioning automatically to `origin/main` ratchet enforcement once merged.
 
 ---
 

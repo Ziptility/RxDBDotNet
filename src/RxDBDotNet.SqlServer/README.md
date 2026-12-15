@@ -8,6 +8,7 @@ First-class SQL Server persistence provider for [RxDBDotNet](https://github.com/
 - **RCSI `MIN_ACTIVE_ROWVERSION()` Pull Visibility:** Translates pull visibility predicates natively to `[e].[RowVersion] < MIN_ACTIVE_ROWVERSION()` so concurrent pulls under `READ_COMMITTED_SNAPSHOT ON` never skip past an open uncommitted write transaction.
 - **Database-Side `SYSDATETIMEOFFSET()` Timestamps:** Stamps `UpdatedAt` atomically on SQL Server inside the push transaction and refreshes in-memory entities before publishing post-commit subscription events.
 - **Fail-Closed Startup Validation:** `ValidateSqlServerReplicationModel()` and `SqlServerDocumentService` fail closed immediately with `InvalidOperationException` if any `ISqlServerReplicatedEntity` lacks a configured SQL Server `rowversion` concurrency token or if SQL Server replication functions were not registered via `modelBuilder.ConfigureSqlServerReplication()` (or `modelBuilder.UseSqlServerReplicationFunctions()`).
+- **Opt-In Runtime Diagnostics (`SqlServerReplicationDiagnostics`):** Zero-overhead-when-disabled `DiagnosticListener` (`"RxDBDotNet.SqlServer.Replication"`) emitting post-commit `SYSDATETIMEOFFSET()` timestamps + `rowversion` snapshots (`PushCommitted`, before subscription publication) and concurrency transaction rollbacks (`PushRolledBack`) for observability and [TLC trace validation](https://github.com/Ziptility/RxDBDotNet/blob/main/docs/formal-verification.md#tlc-trace-validation-against-live-runtime-runs).
 
 ## Quick Start
 

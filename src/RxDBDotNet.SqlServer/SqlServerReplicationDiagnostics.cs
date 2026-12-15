@@ -20,14 +20,16 @@ public static class SqlServerReplicationDiagnostics
 
     /// <summary>
     /// Event emitted immediately after a SQL Server push transaction commits and database-side
-    /// <c>SYSDATETIMEOFFSET()</c> timestamps and <c>rowversion</c> values are loaded.
+    /// <c>SYSDATETIMEOFFSET()</c> timestamps and <c>rowversion</c> values are loaded, before subscription
+    /// events are published.
     /// Payload type: <see cref="SqlServerPushCommittedEvent"/>.
     /// </summary>
     public const string PushCommitted = "RxDBDotNet.SqlServer.Replication.Push.Committed";
 
     /// <summary>
     /// Event emitted when a SQL Server push transaction rolls back due to a <c>rowversion</c>
-    /// optimistic concurrency mismatch or duplicate-create unique-key conflict.
+    /// optimistic concurrency mismatch, missing-entity <see cref="RxDBDotNet.Services.DocumentConcurrencyException"/>,
+    /// or duplicate-create unique-key conflict.
     /// Payload type: <see cref="SqlServerPushRolledBackEvent"/>.
     /// </summary>
     public const string PushRolledBack = "RxDBDotNet.SqlServer.Replication.Push.RolledBack";
@@ -104,7 +106,7 @@ public sealed class SqlServerCommittedDocumentSnapshot
     public bool IsDeleted { get; }
 
     /// <summary>
-    /// Gets the document's topics list, if any.
+    /// Gets the immutable snapshot of topic identifiers associated with the document, if any.
     /// </summary>
     public IReadOnlyList<string>? Topics { get; }
 
@@ -140,7 +142,9 @@ public sealed class SqlServerPushCommittedEvent
     public string DocumentType { get; }
 
     /// <summary>
-    /// Gets the correlation identifier of the enclosing push request, if diagnostics were active.
+    /// Gets the correlation identifier of the enclosing push request
+    /// (<see cref="RxDBDotNet.Diagnostics.ReplicationDiagnostics.CurrentPushId"/>), or <see langword="null"/>
+    /// when core <c>RxDBDotNet.Replication</c> diagnostics are not active.
     /// </summary>
     public Guid? PushId { get; }
 
@@ -173,7 +177,9 @@ public sealed class SqlServerPushRolledBackEvent
     public string DocumentType { get; }
 
     /// <summary>
-    /// Gets the correlation identifier of the enclosing push request, if diagnostics were active.
+    /// Gets the correlation identifier of the enclosing push request
+    /// (<see cref="RxDBDotNet.Diagnostics.ReplicationDiagnostics.CurrentPushId"/>), or <see langword="null"/>
+    /// when core <c>RxDBDotNet.Replication</c> diagnostics are not active.
     /// </summary>
     public Guid? PushId { get; }
 

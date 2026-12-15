@@ -145,7 +145,7 @@ npm run build
 - **Red/Green TDD for bug fixes:** Write a failing reproduction test in the appropriate layer (unit, `CsCheck` property, or real SQL Server/Redis integration test) before changing production code, observe the red failure, implement the fix, and verify green.
 - **Real infrastructure for integration behavior:** Never replace SQL Server or Redis integration coverage with custom in-memory SQL or broker emulators. Use `[Collection("DockerSetup")]` for database pagination, concurrency, and live Redis subscription tests.
 - **Deterministic property tests:** `CsCheck` tests must pin deterministic seeds (`seed: "..."`, `threads: 1`) and include reachability witnesses asserting every modeled edge case actually executed.
-- **Keep TLA+ synchronized with protocol code:** Any change to checkpoint ordering/precision, push conflict detection, authorization ordering, or subscription filtering MUST update `formal/replication-protocol/RxDBReplicationProtocol.tla` (and configs/docs if parameters or properties change) and pass `./scripts/check_tla.sh`.
+- **Keep TLA+ synchronized with protocol code:** Any change to checkpoint ordering/precision, push conflict detection, authorization ordering, or subscription filtering MUST update `formal/replication-protocol/RxDBReplicationCore.tla` / `RxDBReplicationProtocol.tla` (and `TraceValidation.tla`/configs/docs as needed) and pass `./scripts/check_tla.sh`.
 
 ## Public OSS Hygiene & Releases
 

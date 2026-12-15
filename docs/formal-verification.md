@@ -70,13 +70,13 @@ python3 -B -m unittest scripts/test_check_tla.py
 
 ## TLC Trace Validation Against Live Runtime Runs
 
-Model checking alone verifies the abstract TLA+ protocol model; **TLC trace validation** closes the spec-to-code gap by replaying real transition traces captured from live `RxDBDotNet` and `RxDBDotNet.SqlServer` runs directly through TLC against the shared operators and safety invariants in [`formal/replication-protocol/RxDBReplicationCore.tla`](../formal/replication-protocol/RxDBReplicationCore.tla) and [`formal/replication-protocol/TraceValidation.tla`](../formal/replication-protocol/TraceValidation.tla).
+Model checking alone verifies the abstract TLA+ protocol model; **TLC trace validation** closes the spec-to-code gap by replaying real transition traces captured from live `RxDBDotNet` and `RxDBDotNet.SqlServer` runs directly through TLC against the shared operators and safety invariants in [`formal/replication-protocol/RxDBReplicationCore.tla`](../formal/replication-protocol/RxDBReplicationCore.tla) and [`formal/replication-protocol/TraceValidation.tla`](../formal/replication-protocol/TraceValidation.tla) (see [`formal/replication-protocol/README.md`](../formal/replication-protocol/README.md#tlc-trace-validation-tracevalidationtla) for the complete diagnostic event list and validator CLI options).
 
-- **Zero-overhead-when-disabled hooks:** `RxDBDotNet.Diagnostics.ReplicationDiagnostics` (`"RxDBDotNet.Replication"`) and `RxDBDotNet.SqlServer.SqlServerReplicationDiagnostics` (`"RxDBDotNet.SqlServer.Replication"`) emit strongly-typed diagnostic payloads only when a `DiagnosticListener` observer is attached.
+- **Zero-overhead-when-disabled hooks:** `RxDBDotNet.Diagnostics.ReplicationDiagnostics` (`"RxDBDotNet.Replication"`) and `RxDBDotNet.SqlServer.SqlServerReplicationDiagnostics` (`"RxDBDotNet.SqlServer.Replication"`) emit strongly-typed immutable diagnostic payloads only when a `DiagnosticListener` observer is attached (keeping `ReplicationDiagnostics.CurrentPushId` `null` when disabled).
 - **Representative validated scenarios (`tests/RxDBDotNet.Tests/TraceValidation/`):** Tie-group 7-digit pulls, push read-authorization denial, mixed-batch partial-write denial, deterministic concurrent `RowVersion` TOCTOU barrier races + retry, SQL Server RCSI `MIN_ACTIVE_ROWVERSION()` pull visibility, and topic-filtered + unfiltered subscriptions.
-- **Fail-closed negative regression checks:** Both `scripts/test_validate_tla_traces.py` and `TlaTraceValidationTests` mutate real traces (injecting lost committed updates, unauthorized disclosures, partial batch writes, out-of-scope subscription deliveries, truncated checkpoints, and premature RCSI pulls) and assert TLC rejects each tampered trace on its exact expected invariant or deadlock.
+- **Fail-closed negative regression checks:** `TlaTraceValidationTests` mutates live recorded traces (injecting lost committed updates, unauthorized disclosures, partial batch writes, out-of-scope subscription deliveries, and truncated checkpoints) and asserts TLC rejects each tampered trace on its exact expected invariant; `scripts/test_validate_tla_traces.py` exercises synthetic tampered traces covering all five invariants plus premature RCSI pulls (`Deadlock`), alongside fail-closed schema, path, and SHA-256 boundary checks.
 
-Run the trace-validation tests locally (after `./scripts/check_tla.sh` caches pinned `tla2tools.jar`):
+Run the trace-validation tests locally (after `./scripts/check_tla.sh` caches pinned `tla2tools.jar`; the filter below runs both `TlaTraceValidationTests` and Docker-backed `SqlServerTlaTraceValidationTests`—use `FullyQualifiedName~TraceValidation.TlaTraceValidationTests` to run only the non-Docker GraphQL trace tests):
 
 ```bash
 python3 -B -m unittest scripts/test_validate_tla_traces.py
@@ -85,7 +85,7 @@ RXDB_REQUIRE_TLC_TRACE_VALIDATION=1 dotnet test tests/RxDBDotNet.Tests/RxDBDotNe
   --filter "FullyQualifiedName~TlaTraceValidationTests"
 ```
 
-Set `RXDB_TRACE_OUTPUT_DIR=/path/to/dir` during `dotnet test` to export recorded NDJSON traces for standalone validation with `python3 -B scripts/validate_tla_traces.py <trace.ndjson>`.
+Set `RXDB_TRACE_OUTPUT_DIR=/path/to/dir` during `dotnet test` to export valid recorded NDJSON traces for standalone validation with `python3 -B scripts/validate_tla_traces.py <trace.ndjson>`.
 
 ## Property-Based Testing (`CsCheck`)
 

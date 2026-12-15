@@ -64,7 +64,7 @@ public static class ReplicationDiagnostics
     public const string PushConcurrencyConflict = "RxDBDotNet.Replication.Push.ConcurrencyConflict";
 
     /// <summary>
-    /// Event emitted immediately before a topic-filtered subscription bulk is yielded to a subscriber.
+    /// Event emitted immediately before a subscription bulk (unfiltered or topic-filtered) is yielded to a subscriber.
     /// Payload type: <see cref="ReplicationSubscriptionDeliveredEvent"/>.
     /// </summary>
     public const string SubscriptionDelivered = "RxDBDotNet.Replication.Subscription.Delivered";

@@ -11,7 +11,7 @@ Run every applicable gate from the repository root before opening or updating a 
 
 - `.NET 8.0 SDK` (`dotnet --info`, pinned via `global.json`)
 - `python3` (`3.11+`)
-- `java` (`JDK 17+`, required for `./scripts/check_tla.sh`)
+- `java` (`JDK 17+`, required for `./scripts/check_tla.sh` and TLC trace validation)
 - `node` (`22.x`) and `npm` (required for `scripts/test_triage_workflow.py` and `example/livedocs-client`)
 - Docker-compatible container runtime (required for `[Collection("DockerSetup")]` integration tests; export `DOCKER_HOST` if using a non-default socket)
 
@@ -83,9 +83,10 @@ python3 -B scripts/check_coverage.py
 ```bash
 python3 -B -m unittest scripts/test_check_tla.py
 ./scripts/check_tla.sh
+python3 -B -m unittest scripts/test_validate_tla_traces.py
 ```
 
-Verify `Protocol.cfg` passes with zero errors and all five `Finding*.cfg` counterexample configurations report their expected invariant or temporal property violations.
+Verify `Protocol.cfg` passes with zero errors, all five `Finding*.cfg` counterexample configurations report their expected invariant or temporal property violations, and the trace-validator unit/TLC checks pass. See `.agents/skills/rxdb-dotnet-formal-verification/SKILL.md` for running live runtime trace validation (`RXDB_REQUIRE_TLC_TRACE_VALIDATION=1`).
 
 ## 5. Example Client Build & Dependency Audit
 

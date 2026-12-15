@@ -2,7 +2,7 @@
 
 ## Revision & Status
 
-- **Status:** **CHECKPOINT 2 COMPLETE (2026-12-15)** — Owner-confirmed specification (`confirmed_answers=9`), all 7 `RxDBVerifyCore` implementations proved against their records (`implemented=7, awaiting=0`), pure stdlib `RxDBVerifyCLI` (`rxdb-verify tla-trace`) reaching all 7 implementations in compiled IR (`executed=7`), `regula standard-logical` passing across both packages (`14` root modules / `880` constants, `11` spec modules / `1,489` constants), `0` comments across all `25` `.lean` files, and `hard-to-vary` `FORMAL_PROOF` TCB audit (`VERIFIED 5/5`, `1/3` repair rounds) recorded in [tcb-audit.md](tcb-audit.md).
+- **Status:** **CHECKPOINT 2 COMPLETE (2026-12-15)** — Owner-confirmed specification (`confirmed_answers=9`), all 7 `RxDBVerifyCore` implementations proved against their records (`implemented=7, awaiting=0`), pure stdlib `RxDBVerifyCLI` (`rxdb-verify tla-trace`) reaching all 7 implementations in compiled IR (`executed=7`), `regula standard-logical` passing across both packages (`14` root modules / `885` constants, `11` spec modules / `1,533` constants), `0` comments across all `25` `.lean` files, and `hard-to-vary` `FORMAL_PROOF` TCB audit (`VERIFIED 5/5`, `1/3` repair rounds) recorded in [tcb-audit.md](tcb-audit.md).
 - **Specification revision commit:** `fbf4766401b94b88432608ee90e0403a252fdd26` (owner confirmation recorded in `RxDBVerifySpecification.OwnersLog` via `lake exe lean-intent/lean-intent answer`, passing `lean-intent check --parent .. --require-confirmation` with `confirmed_answers=9`).
 - **Declared specification package:** `rxdb_verify_specification` (`tools/rxdb-verify/specification/`, Lean `v4.36.0`, `lean-intent v0.8.0`, `regula v0.19.1`, `lean-no-comments v0.6.0`).
 - **Declared deliverables (all 7 in `RxDBVerifySpecification.Deliverables`):**
@@ -113,12 +113,18 @@ Measured on Apple Silicon macOS with `Lean 4.36.0` (`611c117bfaf7b7ae1cfcf246ce6
 - `hard-to-vary` `FORMAL_PROOF` TCB audit (`tcb-audit.md`): **VERIFIED `5/5`** (`1/3` repair rounds after probe `P17_missing_java` surfaced a missing/unexecutable `java` exit-code defect fixed in `RxDBVerifyCLI/TlcRunner.lean`; `34/34` boundary probes green + byte-for-byte `TraceData.tla` parity across 5 traces totaling `13,480` bytes).
 - Live `RXDB_REQUIRE_TLC_TRACE_VALIDATION=1 dotnet test --filter "FullyQualifiedName~TraceValidation.TlaTraceValidationTests"`: **PASS** (`7/7` tests including positive & tampered-negative TLC runs in `6.77s`).
 
+**Post-review hardening measurements (commit `c7466b3`, after trailing-slash `--spec-dir/` symlink fix in `Fs.assertNonSymlinkDir`, tail-recursive `O(N log N)` merge sort in `Compress.lean` + updated proofs in `Refinement.lean`, CLI deduplication, and committed `RxdbVerifyCliBoundaryTests.cs`):**
+- `env -u REGULA_FULL lake lint` (`tools/rxdb-verify`): **PASS** (`14 claimed modules and 885 constants`, `pass`).
+- `env -u REGULA_FULL lake lint` (`tools/rxdb-verify/specification`): **PASS** (`11 claimed modules and 1,533 constants`, `pass`).
+- `lake exe lean-intent/lean-intent check --parent .. --exclude-module ... --strict --no-awaiting --require-confirmation`: **PASS** (`modules=11 deliverables=7 confirmed_answers=9 implemented=7 awaiting=0 required_theorems=123 code_audited=1533 executed=7 axiom_checked=1533`).
+- `no-comments check --base-ref origin/main --bootstrap` + `no-comments inventory`: **PASS** (`25 file(s) checked, 0 comment(s), 0 line(s)`).
+
 ---
 
 ## Remaining Assumptions & Trust Boundaries
 
 1. **Plain-word glosses (`Deliverables.lean`) and this narrative:** Trusted, not proved; the rendered Lean terms beside each gloss are what Lean's kernel checks.
-2. **Thin IO shell (`RxDBVerifyCLI`) outside `RxDBVerifyCore`:** Audited as total, safe, panic-free, and comment-free under `regula standard-logical` (`880` constants) and `no-comments`, with explicit TCB boundaries (including the POSIX `lstat`/`fopen`/`lstat` TOCTOU nuance, pure `RxDBVerifyCLI.Json` and `RxDBVerifyCLI.Sha256`, and JVM/TLC `v1.7.4`) documented and active-probed in [tcb-audit.md](tcb-audit.md).
+2. **Thin IO shell (`RxDBVerifyCLI`) outside `RxDBVerifyCore`:** Audited as total, safe, panic-free, and comment-free under `regula standard-logical` (`885` constants) and `no-comments`, with explicit TCB boundaries (including the POSIX `lstat`/`fopen`/`lstat` TOCTOU nuance, pure `RxDBVerifyCLI.Json` and `RxDBVerifyCLI.Sha256`, and JVM/TLC `v1.7.4`) documented and active-probed in [tcb-audit.md](tcb-audit.md) and regression-tested per guard in `tests/RxDBDotNet.Tests/TraceValidation/RxdbVerifyCliBoundaryTests.cs`.
 3. **`no-comments --bootstrap` transition:** Until `tools/rxdb-verify/comment-ratchet.json` lands on `origin/main`, CI runs `no-comments check --base-ref origin/main --bootstrap` alongside `no-comments inventory` (`0 comment(s), 0 line(s)`), transitioning automatically to `origin/main` ratchet enforcement once merged.
 
 ---

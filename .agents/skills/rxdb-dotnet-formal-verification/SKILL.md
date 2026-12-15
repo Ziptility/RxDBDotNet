@@ -3,15 +3,15 @@ name: rxdb-dotnet-formal-verification
 description: TLA+, TLC, and Lean 4 formal-verification runbook for Ziptility/RxDBDotNet covering RxDBReplicationCore.tla, RxDBReplicationProtocol.tla, Protocol.cfg, all five Finding*.cfg contract-boundary counterexamples, TraceValidation.tla, ./scripts/check_tla.sh, and tools/rxdb-verify/ (rxdb-verify tla-trace).
 ---
 
-# RxDBDotNet Formal Verification Runbook (TLA+ / TLC)
+# RxDBDotNet Formal Verification Runbook (TLA+ / TLC / Lean 4)
 
-Use this runbook whenever inspecting, modifying, or verifying the formal replication protocol specification or TLC trace validation under `formal/replication-protocol/`.
+Use this runbook whenever inspecting, modifying, or verifying the formal replication protocol specification under `formal/replication-protocol/` or the Lean 4 trace validator under `tools/rxdb-verify/`.
 
 ## Prerequisites
 
 - `java` (JDK 17 or later on `PATH`)
 - `curl` and `sha256sum` or `shasum`
-- `lean` / `lake` (pinned in `tools/rxdb-verify/lean-toolchain`) and `no-comments` (for `tools/rxdb-verify/` verification)
+- `lean` / `lake` (pinned in `tools/rxdb-verify/lean-toolchain`) and `no-comments` (pinned in `tools/rxdb-verify/no-comments.pin`, for `tools/rxdb-verify/` verification)
 - `python3` (for `scripts/test_check_tla.py`)
 
 ## Specification Files
@@ -38,18 +38,9 @@ From the repository root:
 ```bash
 python3 -B -m unittest scripts/test_check_tla.py
 ./scripts/check_tla.sh
-(cd tools/rxdb-verify && lake build --wfail && lake build --wfail rxdb-verify && lake lint)
-(cd tools/rxdb-verify/specification && lake build --wfail && lake lint && \
-  lake exe lean-intent/lean-intent check --parent .. \
-    --exclude-module RxDBVerifyCore.Iso8601 \
-    --exclude-module RxDBVerifyCore.CliPath \
-    --exclude-module RxDBVerifyCore.TlaIdent \
-    --exclude-module RxDBVerifyCore.Compress \
-    --exclude-module RxDBVerifyCore.AssumedVersion \
-    --exclude-module RxDBVerifyCore.TlcOutcome \
-    --strict --no-awaiting --require-confirmation)
-no-comments check --base-ref origin/main --bootstrap
 ```
+
+Then run the authoritative Lean 4 `tools/rxdb-verify/` build, `regula`, `lean-intent`, and `no-comments` gates documented in [formal/replication-protocol/README.md](../../../formal/replication-protocol/README.md#tlc-trace-validation-tracevalidationtla).
 
 What `./scripts/check_tla.sh` guarantees:
 
@@ -58,12 +49,12 @@ What `./scripts/check_tla.sh` guarantees:
 3. Runs TLC deterministically (`-workers 1 -fp 0 -seed 1`) into a disposable temporary `-metadir` so zero `states/` artifacts pollute the working tree.
 4. Confirms `Protocol.cfg` completes with `"Model checking completed. No error has been found."` and every `Finding*.cfg` triggers its exact expected violation.
 
-To run live runtime TLC trace validation locally (after `./scripts/check_tla.sh` caches `tla2tools.jar`; requires Docker for `SqlServerTlaTraceValidationTests`, or use `FullyQualifiedName~TraceValidation.TlaTraceValidationTests` for non-Docker tests only):
+To run live runtime TLC trace validation and `RxDBVerifyCLI` boundary tests locally (after `./scripts/check_tla.sh` caches `tla2tools.jar`; requires Docker for `SqlServerTlaTraceValidationTests`, or use `FullyQualifiedName~TraceValidation.TlaTraceValidationTests|FullyQualifiedName~RxdbVerifyCliBoundaryTests` for non-Docker tests only):
 
 ```bash
 RXDB_REQUIRE_TLC_TRACE_VALIDATION=1 dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
   --configuration Release \
-  --filter "FullyQualifiedName~TlaTraceValidationTests"
+  --filter "FullyQualifiedName~TraceValidation"
 ```
 
 ## Updating the Model Safely

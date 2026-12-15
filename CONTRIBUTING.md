@@ -13,7 +13,7 @@ All participants are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md
 - **.NET 8.0 SDK** (`global.json` pins the minimum SDK version)
 - **Python 3.10+** (for repository hygiene and workflow guard scripts)
 - **JDK 17+** (for TLA+/TLC formal verification via `./scripts/check_tla.sh` and inline TLC trace validation)
-- **Lean 4** (pinned in `tools/rxdb-verify/lean-toolchain`, for building and verifying `rxdb-verify`)
+- **Lean 4 & `no-comments`** (pinned in `tools/rxdb-verify/lean-toolchain` and `tools/rxdb-verify/no-comments.pin`, for building and verifying `rxdb-verify`)
 - **Docker** (or a compatible container runtime, for SQL Server & Redis integration tests and the example app)
 - **Node.js 22+ & npm** (for workflow tests in `scripts/test_triage_workflow.py` and `example/livedocs-client`)
 
@@ -59,20 +59,12 @@ dotnet test tests/RxDBDotNet.Tests/RxDBDotNet.Tests.csproj \
   --settings coverlet.runsettings
 python3 -B scripts/check_coverage.py
 
-# 4. Formal protocol verification (TLA+ / TLC and Lean 4 rxdb-verify)
+# 4. Formal protocol verification (TLA+ / TLC)
 python3 -B -m unittest scripts/test_check_tla.py
 ./scripts/check_tla.sh
-(cd tools/rxdb-verify && lake build --wfail && lake build --wfail rxdb-verify && lake lint)
-(cd tools/rxdb-verify/specification && lake build --wfail && lake lint && \
-  lake exe lean-intent/lean-intent check --parent .. \
-    --exclude-module RxDBVerifyCore.Iso8601 \
-    --exclude-module RxDBVerifyCore.CliPath \
-    --exclude-module RxDBVerifyCore.TlaIdent \
-    --exclude-module RxDBVerifyCore.Compress \
-    --exclude-module RxDBVerifyCore.AssumedVersion \
-    --exclude-module RxDBVerifyCore.TlcOutcome \
-    --strict --no-awaiting --require-confirmation)
 ```
+
+Then run the Lean 4 `tools/rxdb-verify/` gates (`lake`, `regula`, `lean-intent`, `no-comments`) and `RXDB_REQUIRE_TLC_TRACE_VALIDATION=1` trace-validation suite documented in [formal/replication-protocol/README.md](formal/replication-protocol/README.md#tlc-trace-validation-tracevalidationtla).
 
 If you changed `example/livedocs-client`:
 

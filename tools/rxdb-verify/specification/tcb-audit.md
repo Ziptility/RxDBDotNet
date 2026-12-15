@@ -42,7 +42,7 @@ REPAIR_ROUNDS_USED: 1/3
 no-comments check --bootstrap
 ```
 
-Observed output:
+Observed output (Post-Repair Round 1):
 
 ```text
 Build completed successfully (31 jobs).
@@ -53,6 +53,17 @@ Build completed successfully (90 jobs).
   regula: read 11 claimed modules and 1489 of their constants
 regula: proof verdict: pass, which says nothing about what ran during the build, on .../tools/rxdb-verify/specification
 lean-intent check ok: modules=11 deliverables=7 confirmed_answers=9 implemented=7 awaiting=0 required_theorems=123 code_audited=1489 executed=7 axiom_checked=1489
+ok: 25 file(s) checked, 0 comment(s), 0 line(s), merge-base b383ad06ec40 [bootstrap: no base ratchet at b383ad06ec40]
+```
+
+Observed output after post-audit review hardening (commit `c7466b3`):
+
+```text
+  regula: read 14 claimed modules and 885 of their constants
+regula: proof verdict: pass, which says nothing about what ran during the build, on .../tools/rxdb-verify
+  regula: read 11 claimed modules and 1533 of their constants
+regula: proof verdict: pass, which says nothing about what ran during the build, on .../tools/rxdb-verify/specification
+lean-intent check ok: modules=11 deliverables=7 confirmed_answers=9 implemented=7 awaiting=0 required_theorems=123 code_audited=1533 executed=7 axiom_checked=1533
 ok: 25 file(s) checked, 0 comment(s), 0 line(s), merge-base b383ad06ec40 [bootstrap: no base ratchet at b383ad06ec40]
 ```
 
@@ -101,7 +112,7 @@ Two non-trivial consequences entailed by $\Gamma \cup \{H\}$ beyond baseline tra
 The following components remain outside kernel proof and form the explicit TCB:
 
 1. **Lean 4 Toolchain & Standard Axioms:** Lean `v4.36.0` kernel, C code generator, C compiler, standard runtime (`Init`), and classical axioms (`propext`, `Classical.choice`, `Quot.sound`), plus `regula v0.19.1`, `lean-intent v0.8.0`, and `lean-no-comments v0.6.0`.
-2. **Thin CLI Shell Beyond the 7 Proved Core Sub-Contracts:** `RxDBVerifyCLI.{Json,Sha256,Fs,TraceTranslate,TlcRunner}` and `RxDBVerifyCLI.main` are checked total, safe, panic-free, loop-free, and comment-free by `regula standard-logical` (`880` constants) and `no-comments`, and empirically validated via 34 boundary probes plus byte-for-byte translation parity, but do not carry end-to-end formal Lean proofs of RFC 8259 JSON parsing, FIPS 180-4 SHA-256 equivalence, or full TLA+ AST emission.
+2. **Thin CLI Shell Beyond the 7 Proved Core Sub-Contracts:** `RxDBVerifyCLI.{Json,Sha256,Fs,TraceTranslate,TlcRunner}` and `RxDBVerifyCLI.main` are checked total, safe, panic-free, loop-free, and comment-free by `regula standard-logical` (`885` constants) and `no-comments`, empirically validated via 34 boundary probes plus byte-for-byte translation parity, and regression-tested per guard in `tests/RxDBDotNet.Tests/TraceValidation/RxdbVerifyCliBoundaryTests.cs`, but do not carry end-to-end formal Lean proofs of RFC 8259 JSON parsing, FIPS 180-4 SHA-256 equivalence, or full TLA+ AST emission.
 3. **POSIX `lstat`/`fopen`/`lstat` TOCTOU Window:** Lean 4 stdlib `IO.FS.Handle.mk` opens files via C `fopen` without `O_NOFOLLOW` or `fstat(fd)`. `Fs.readRegularNonSymlinkFile` checks `symlinkMetadata` (`lstat`) both before opening and after bounded chunked reading, closing static symlinks, directories, FIFOs, and post-open swaps, while leaving a narrow concurrent local-attacker swap window between the pre-open `lstat` and `fopen` calls (mitigated in CI and local developer runs where trace files live in `0700` user-owned temp directories).
 4. **External JVM & TLC Model Checker:** OpenJDK 17 and `tla2tools-v1.7.4.jar` (pinned by SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`), plus the TLA+ specifications (`RxDBReplicationCore.tla`, `TraceValidation.tla`, `TraceValidation.cfg`).
 
@@ -121,11 +132,12 @@ Executed 34 isolated boundary-falsification probes in disposable temporary direc
   - Command: `PATH=/nonexistent_dir_for_probe rxdb-verify tla-trace --spec-dir formal/replication-protocol --tla-jar ~/.cache/rxdbdotnet/tla2tools-v1.7.4.jar <tmp>/valid.ndjson`
   - Observed Round 0 outcome: `rc=1`, `stderr: FAIL: trace 'probe-ok' (valid.ndjson) did not match expected TLC outcome (PASS).\ncould not execute external process 'java'` (violated exit-code-2 fail-closed boundary contract).
 - **Round 1 Probe Run (after `RxDBVerifyCLI/TlcRunner.lean` repair):** `34/34` checks passed (`0` failures), covering:
-  - Symlinks rejected fail-closed (`rc=2`): trace file (`P1`), `--spec-dir` (`P2`), spec file inside non-symlink spec dir (`P3`), `--tla-jar` (`P4`).
+  - Symlinks rejected fail-closed (`rc=2`): trace file (`P1`), `--spec-dir` without trailing slash (`P2`; Round 1 did not probe a trailing-slash `--spec-dir/` symlink), spec file inside non-symlink spec dir (`P3`), `--tla-jar` (`P4`).
   - Integrity & resource bounds (`rc=2`): 1-byte tampered JAR SHA-256 mismatch (`P5`), 10 MiB + 1 byte trace (`P6`), FIFO named pipe without hang (`P18`), 200-level nested JSON bomb (`P19`), directory passed as `--tla-jar` (`P22`).
   - Path, identifier, JSON, UTF-8 & ISO-8601 boundaries (`rc=2` reject / `rc=0` accept): `../` traversal, bare `"/"` on trace and `--spec-dir`, backslash, leading space, `TLA2TOOLS_CACHE` traversal (`P7`, `P21`); TLA+ comment breakout `*) /\ TRUE (*`, quote, newline, 129-char ident (`P8`); duplicate JSON keys (`P9`); invalid UTF-8 (`P10`); non-leap `2026-02-29`, UTC underflow/overflow, space separator, 8 fractional digits, `+14:01` offset rejected while lowercase `'t'`/`'z'` accepted (`P11`).
   - Process-exec boundary (`rc=2`): missing `java` on `PATH` (`P17`, `rc=2`, `trace-validation-error: java (JDK 17+) is required on PATH to run TLC trace validation`) and non-executable `chmod 0644` `java` on `PATH` (`P17b`, `rc=2`, `trace-validation-error: java (JDK 17+) is required on PATH to run TLC trace validation (could not execute external process 'java')`).
   - Real TLC model checking: tampered `PushReadDenied` disclosure rejected without `--expect-failure` (`P14`, `rc=1`), accepted with `--expect-failure NoUnauthorizedDisclosure` (`rc=0`), rejected with mismatched `--expect-failure NoLostCommittedUpdate` (`rc=1`), and empty-`DocIds` sentinel trace passing TLC (`P20`, `rc=0`).
+- **Post-Audit Review Hardening (commit `c7466b3`):** Code review identified that Round 1 probe `P2` omitted a trailing-slash `--spec-dir/` symlink, where POSIX `lstat("symlink_dir/")` followed the symlink. Fixed `Fs.assertNonSymlinkDir` to normalize via `stripOneTrailingSlash` before calling `symlinkMetadata`, replaced `Compress.lean`'s insertion sort with a tail-recursive $O(N \log N)$ bottom-up merge sort (re-proved in `Refinement.lean`, with `countVersionEvents` made tail-recursive), deduplicated `RxDBVerifyCLI.runTlaTrace`, and added permanent CI-executed per-guard negative subprocess tests in `tests/RxDBDotNet.Tests/TraceValidation/RxdbVerifyCliBoundaryTests.cs` covering both `--spec-dir <symlink>` and `--spec-dir <symlink>/` as well as large-domain translation, resource/JSON/UTF-8/schema bounds, missing/non-executable `java` (`rc=2`), and unexpected/mismatched TLC outcomes (`rc=1`).
 
 ### (b) Open External Falsifier
 
@@ -135,3 +147,4 @@ Any concrete input trace, filesystem layout, or environment configuration where 
 
 - **Round 0 (commit `a7be6fa`):** Built `RxDBVerifyCLI` and passed all four static/formal gates (`regula` `14` root / `11` spec modules, `lean-intent check --strict --no-awaiting --require-confirmation` with `executed=7`, `no-comments` `25` files / `0` comments) plus byte-for-byte translation parity across 5 traces. Executed 39 active falsification probes; probe `P17_missing_java` falsified $H_0$ (`rc=1` instead of `rc=2` when `java` is missing from `PATH`).
 - **Round 1 (post-repair):** Added `hasJavaOnPath` preflight check and Lean runtime spawn-failure detection (`out.exitCode == 126 || out.exitCode == 127 || containsSubstr "could not execute external process" out.stderr`) in `tools/rxdb-verify/RxDBVerifyCLI/TlcRunner.lean`. Re-ran all four formal gates (`regula` `14` root modules / `880` constants + `11` spec modules / `1,489` constants, `lean-intent` `executed=7`, `no-comments` `25` files / `0` comments), kernel-checked formal obligation witnesses (`0` `sorryAx`), and re-ran all 34 active falsification probes including `P17_missing_java` and `P17b_nonexec_java`: `34/34` passed. Verdict: `STATUS: VERIFIED` (`5/5`, `1/3` repair rounds).
+- **Post-Audit Review Hardening (commit `c7466b3`):** Normalized trailing slashes inside `Fs.assertNonSymlinkDir` before `symlinkMetadata`, replaced `Compress.lean`'s insertion sort with a tail-recursive $O(N \log N)$ bottom-up merge sort (re-proved against locked `ordinalCompressRecord`/`tickCompressRecord` in `Refinement.lean`), made `countVersionEvents` tail-recursive, deduplicated `RxDBVerifyCLI.runTlaTrace`, removed dead `dedupStrAcc`, and committed per-guard CLI perimeter regression tests in `tests/RxDBDotNet.Tests/TraceValidation/RxdbVerifyCliBoundaryTests.cs`. Re-verified all four formal gates (`regula` `14` root modules / `885` constants + `11` spec modules / `1,533` constants, `lean-intent` `code_audited=1533` / `executed=7` / `axiom_checked=1533`, `no-comments` `25` files / `0` comments).

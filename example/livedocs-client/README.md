@@ -114,16 +114,22 @@ To run the application in development mode:
    dotnet run --project example/LiveDocs.GraphQLApi
    ```
 
-   This starts the GraphQL API at `http://localhost:5414/graphql` (health check at `http://localhost:5414/health`).
+   This starts the GraphQL API at `http://localhost:5414/graphql` (health check at `http://localhost:5414/health`) and seeds a local `SystemAdmin` user in `LiveDocsDb` with a signed development JWT in `dbo.Users.JwtAccessToken`.
 
-3. In a new terminal, start the Next.js development server from `example/livedocs-client`:
+3. Create `example/livedocs-client/.env.local` (git-ignored) and set `NEXT_PUBLIC_DEFAULT_JWT_TOKEN` to the seeded `SystemAdmin` JWT from `dbo.Users` (optional overrides: `NEXT_PUBLIC_GRAPHQL_ENDPOINT` and `NEXT_PUBLIC_WS_ENDPOINT`):
+
+   ```bash
+   NEXT_PUBLIC_DEFAULT_JWT_TOKEN=<seeded-systemadmin-jwt>
+   ```
+
+4. In a new terminal, start the Next.js development server from `example/livedocs-client`:
 
    ```bash
    cd example/livedocs-client
    npm run dev
    ```
 
-4. Open `http://localhost:3000` in your browser to use the frontend (the GraphQL API runs at `http://localhost:5414/graphql`).
+5. Open `http://localhost:3000` in your browser to use the frontend (the GraphQL API runs at `http://localhost:5414/graphql`).
 
 #### Production Mode (Full Stack)
 
@@ -141,7 +147,7 @@ To run the full stack with a production build of the frontend:
    dotnet run --project example/LiveDocs.GraphQLApi --configuration Release
    ```
 
-3. In a new terminal, build and start the frontend from `example/livedocs-client`:
+3. Ensure `example/livedocs-client/.env.local` defines `NEXT_PUBLIC_DEFAULT_JWT_TOKEN` (Next.js inlines `NEXT_PUBLIC_*` values at build time), then build and start the frontend from `example/livedocs-client`:
 
    ```bash
    cd example/livedocs-client

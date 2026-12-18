@@ -2,6 +2,8 @@
 
 Repository guide for contributors and coding agents working in `Ziptility/RxDBDotNet` (public MIT-licensed .NET 8 NuGet library implementing the RxDB GraphQL replication protocol with Hot Chocolate `13.x`).
 
+See [INTENT.md](INTENT.md) for the durable Owner Contract, core architectural invariants, and Radical Simplicity principles governing this repository across major versions.
+
 ## Repository Layout
 
 - `src/RxDBDotNet/`: Core database-agnostic NuGet library (`RxDBDotNet`, targeting `net8.0` and Hot Chocolate `13.x`).

@@ -129,16 +129,22 @@ commands:
     nc_ver=""
     nc_darwin_sha=""
     nc_linux_sha=""
+    nc_ver_seen=0
+    nc_darwin_seen=0
+    nc_linux_seen=0
     while IFS= read -r nc_line || [ -n "$nc_line" ]; do
       case "$nc_line" in
         VERSION=*)
-          [ -z "$nc_ver" ] || { echo "lint-error: duplicate VERSION in ${nc_pin}" >&2; exit 1; }
+          [ "$nc_ver_seen" -eq 0 ] || { echo "lint-error: duplicate VERSION in ${nc_pin}" >&2; exit 1; }
+          nc_ver_seen=1
           nc_ver="${nc_line#VERSION=}" ;;
         DARWIN_ARM64_SHA256=*)
-          [ -z "$nc_darwin_sha" ] || { echo "lint-error: duplicate DARWIN_ARM64_SHA256 in ${nc_pin}" >&2; exit 1; }
+          [ "$nc_darwin_seen" -eq 0 ] || { echo "lint-error: duplicate DARWIN_ARM64_SHA256 in ${nc_pin}" >&2; exit 1; }
+          nc_darwin_seen=1
           nc_darwin_sha="${nc_line#DARWIN_ARM64_SHA256=}" ;;
         LINUX_X86_64_SHA256=*)
-          [ -z "$nc_linux_sha" ] || { echo "lint-error: duplicate LINUX_X86_64_SHA256 in ${nc_pin}" >&2; exit 1; }
+          [ "$nc_linux_seen" -eq 0 ] || { echo "lint-error: duplicate LINUX_X86_64_SHA256 in ${nc_pin}" >&2; exit 1; }
+          nc_linux_seen=1
           nc_linux_sha="${nc_line#LINUX_X86_64_SHA256=}" ;;
         *)
           printf 'lint-error: unexpected line in %s: %s\n' "$nc_pin" "$nc_line" >&2

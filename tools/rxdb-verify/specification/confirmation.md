@@ -49,7 +49,7 @@
 
 ## Step 2 Adequacy Summary (All 7 Deliverables)
 
-All obligations are proved in `RxDBVerifySpecification.Adequacy`, registered in `RxDBVerifySpecification.Required`, verified with zero `sorry` and standard Lean axioms only, and checked by `regula v0.19.1` (`standard-logical`, 10 modules, 1,200 constants, `pass`) and `lean-intent check` (`CodeAudit`, `Implementation`, `Required`, `Axioms`: 0 findings):
+All obligations are proved in `RxDBVerifySpecification.Adequacy`, registered in `RxDBVerifySpecification.Required`, verified with zero `sorry` and standard Lean axioms only, and checked by `regula` (`standard-logical`, `pass`) and `lean-intent check` (`CodeAudit`, `Implementation`, `Required`, `Axioms`: 0 findings; see [External-Tool Measurements](#external-tool-measurements-revision-fbf4766) below):
 
 | Deliverable | `O2` | `O2Run` | `O3` | `O4` | `O5` | `Verdicts` (`metBy = []`) | `OPair` + `WitnessVerdicts` | Refusal / Healthy / Attack Proofs |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |

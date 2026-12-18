@@ -67,6 +67,8 @@ lean-intent check ok: modules=11 deliverables=7 confirmed_answers=9 implemented=
 ok: 25 file(s) checked, 0 comment(s), 0 line(s), merge-base b383ad06ec40 [bootstrap: no base ratchet at b383ad06ec40]
 ```
 
+After the `2026-12-18` Lean `v4.37.1` upgrade and `OwnersLog.lean` retirement, `--require-confirmation` was dropped from `lean-intent check`; see [`formal/replication-protocol/README.md`](../../../formal/replication-protocol/README.md#tlc-trace-validation-tracevalidationtla) for the current verification commands and the `2026-12-18` entry in [Iteration Log](#iteration-log) below for the re-verified `v4.37.1` gate counts.
+
 ### 2. Kernel-Checked Formal Consistency, Rigidity, and Novel-Reach Witness (`lake env lean`)
 
 ```text

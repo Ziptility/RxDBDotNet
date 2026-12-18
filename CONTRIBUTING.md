@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to **RxDBDotNet**! This guide covers how to set up your environment, run local verification, and submit pull requests.
 
-> **Using a coding agent or looking for exact repository contracts?** See [AGENTS.md](AGENTS.md) and the runbooks under `.agents/skills/`.
+> **Looking for the project's durable contract, invariants, or agent workflow?** Read [INTENT.md](INTENT.md) first, then see [AGENTS.md](AGENTS.md) and the runbooks under `.agents/skills/`.
 
 ## Code of Conduct
 

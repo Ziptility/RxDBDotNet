@@ -187,6 +187,7 @@ Override `ConnectionStrings__sqldata` or `ConnectionStrings__redis` if you custo
 
 ## Community & Governance
 
+- [Intent](https://github.com/Ziptility/RxDBDotNet/blob/main/INTENT.md) — Durable Owner Contract, core architectural invariants, and Radical Simplicity principles.
 - [Contributing Guide](https://github.com/Ziptility/RxDBDotNet/blob/main/CONTRIBUTING.md) and [AGENTS.md](https://github.com/Ziptility/RxDBDotNet/blob/main/AGENTS.md)
 - [Changelog](https://github.com/Ziptility/RxDBDotNet/blob/main/CHANGELOG.md)
 - [Governance](https://github.com/Ziptility/RxDBDotNet/blob/main/GOVERNANCE.md)

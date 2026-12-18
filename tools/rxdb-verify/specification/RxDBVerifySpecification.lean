@@ -1,5 +1,4 @@
 module
 
-public import RxDBVerifySpecification.OwnersLog
 public import RxDBVerifySpecification.Required
 public import RxDBVerifySpecification.Refinement

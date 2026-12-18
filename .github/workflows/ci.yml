@@ -124,7 +124,7 @@ jobs:
       - name: Install Lean 4 toolchain with SHA-256 verification
         run: |
           set -euo pipefail
-          V="4.36.0"
+          V="4.37.1"
           EXPECTED="leanprover/lean4:v$V"
           for tf in tools/rxdb-verify/lean-toolchain tools/rxdb-verify/specification/lean-toolchain; do
             test -f "$tf" && test ! -L "$tf"
@@ -135,7 +135,7 @@ jobs:
             }
           done
           PKG="lean-$V-linux"
-          SHA="92a996be487b48e1c2f2985be6b150490475c94d02f5a5e26665a9dab780902a"
+          SHA="989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c"
           curl -sSfL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 \
             -o "$RUNNER_TEMP/lean.zip" \
             "https://github.com/leanprover/lean4/releases/download/v$V/$PKG.zip"
@@ -273,7 +273,7 @@ jobs:
       - name: Install Lean 4 toolchain with SHA-256 verification
         run: |
           set -euo pipefail
-          V="4.36.0"
+          V="4.37.1"
           EXPECTED="leanprover/lean4:v$V"
           for tf in tools/rxdb-verify/lean-toolchain tools/rxdb-verify/specification/lean-toolchain; do
             test -f "$tf" && test ! -L "$tf"
@@ -284,7 +284,7 @@ jobs:
             }
           done
           PKG="lean-$V-linux"
-          SHA="92a996be487b48e1c2f2985be6b150490475c94d02f5a5e26665a9dab780902a"
+          SHA="989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c"
           curl -sSfL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 \
             -o "$RUNNER_TEMP/lean.zip" \
             "https://github.com/leanprover/lean4/releases/download/v$V/$PKG.zip"
@@ -323,8 +323,7 @@ jobs:
               --exclude-module RxDBVerifyCore.AssumedVersion \
               --exclude-module RxDBVerifyCore.TlcOutcome \
               --strict \
-              --no-awaiting \
-              --require-confirmation
+              --no-awaiting
           )
 
       - name: Enforce zero Lean comments with SHA-256-verified lean-no-comments
@@ -368,7 +367,7 @@ jobs:
           "$NC_BIN" check --base-ref origin/main --bootstrap
           INV_OUT="$("$NC_BIN" inventory)"
           printf '%s\n' "$INV_OUT"
-          grep -Fq "0 comment(s), 0 line(s)" <<< "$INV_OUT"
+          printf '%s\n' "$INV_OUT" | tail -n 1 | LC_ALL=C grep -Eq '(^|[^0-9])0 comment\(s\), 0 line\(s\)($|[^0-9])'
 
       - name: Setup Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

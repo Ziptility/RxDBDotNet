@@ -6,7 +6,7 @@ lintDriverArgs = ["standard-logical"]
 [[require]]
 name = "regula"
 git = "https://github.com/rbeauchamp/regula"
-rev = "v0.19.1"
+rev = "v0.20.1"
 
 [leanOptions]
 autoImplicit = false
@@ -17,6 +17,7 @@ linter.omit = true
 linter.extra.dupNamespace = true
 linter.extra.unnecessarySeqFocus = true
 linter.extra.unreachableTactic = true
+linter.unusedVariables.analyzeTactics = true
 
 [[lean_lib]]
 name = "RxDBVerifyCore"

@@ -2,9 +2,9 @@
 
 ## Revision & Status
 
-- **Status:** **CHECKPOINT 2 COMPLETE (2026-12-15)** — Owner-confirmed specification (`confirmed_answers=9`), all 7 `RxDBVerifyCore` implementations proved against their records (`implemented=7, awaiting=0`), pure stdlib `RxDBVerifyCLI` (`rxdb-verify tla-trace`) reaching all 7 implementations in compiled IR (`executed=7`), `regula standard-logical` passing across both packages (`14` root modules / `885` constants, `11` spec modules / `1,533` constants), `0` comments across all `25` `.lean` files, and `hard-to-vary` `FORMAL_PROOF` TCB audit (`VERIFIED 5/5`, `1/3` repair rounds) recorded in [tcb-audit.md](tcb-audit.md).
-- **Specification revision commit:** `fbf4766401b94b88432608ee90e0403a252fdd26` (owner confirmation recorded in `RxDBVerifySpecification.OwnersLog` via `lake exe lean-intent/lean-intent answer`, passing `lean-intent check --parent .. --require-confirmation` with `confirmed_answers=9`).
-- **Declared specification package:** `rxdb_verify_specification` (`tools/rxdb-verify/specification/`, Lean `v4.36.0`, `lean-intent v0.8.0`, `regula v0.19.1`, `lean-no-comments v0.6.0`).
+- **Status:** **CHECKPOINT 2 COMPLETE (2026-12-15); UPGRADED TO LEAN `v4.37.1` & `OwnersLog.lean` RETIRED (2026-12-18)** — Owner-confirmed specification (verbatim `2026-12-15` confirmations preserved below), all 7 `RxDBVerifyCore` implementations proved against their records (`implemented=7, awaiting=0`), pure stdlib `RxDBVerifyCLI` (`rxdb-verify tla-trace`) reaching all 7 implementations in compiled IR (`executed=7`), `regula v0.20.1` (`standard-logical`) passing across both packages (`14` root modules / `878` constants, `10` spec modules / `1,673` constants), `0` comments across all `24` `.lean` files (`lean-no-comments v0.7.1`), and `hard-to-vary` `FORMAL_PROOF` TCB audit (`VERIFIED 5/5`, `1/3` repair rounds) recorded in [tcb-audit.md](tcb-audit.md).
+- **Specification revision commit:** `fbf4766401b94b88432608ee90e0403a252fdd26` (original `2026-12-15` owner confirmation recorded in `RxDBVerifySpecification.OwnersLog` via `lake exe lean-intent/lean-intent answer`, passing `lean-intent check --parent .. --require-confirmation` with `confirmed_answers=9`; retired on `2026-12-18` per owner-approved Option 1 for `#187` into Git history and this document).
+- **Declared specification package:** `rxdb_verify_specification` (`tools/rxdb-verify/specification/`, Lean `v4.37.1`, `lean-intent v0.9.0`, `regula v0.20.1`, `lean-no-comments v0.7.1`).
 - **Declared deliverables (all 7 in `RxDBVerifySpecification.Deliverables`):**
   1. `iso8601Deliverable` (`RxDBVerifySpecification.Records.iso8601Record`)
   2. `cliPathDeliverable` (`RxDBVerifySpecification.Records.cliPathRecord`)
@@ -13,7 +13,7 @@
   5. `tickCompressDeliverable` (`RxDBVerifySpecification.Records.tickCompressRecord`)
   6. `assumedVersionDeliverable` (`RxDBVerifySpecification.Records.assumedVersionRecord`)
   7. `tlcOutcomeDeliverable` (`RxDBVerifySpecification.Records.tlcOutcomeRecord`)
-- **In-Lean `OwnersLog` (`RxDBVerifySpecification.OwnersLog`):** Contains `owners-1` (`project rxdb-verify`, `principal richard`) plus 9 verbatim owner answers (`confirm-*-1`, 2026-12-15, `"proceed per your recommendations. and yes i confirm."`): 7 restatement confirmations and 2 fork confirmations (`accepts_lowercase_t_separator` and `rejects_bare_root_slash`). Verified by `lean-intent check --parent .. --require-confirmation` (`confirmed_answers=9`, 0 findings).
+- **Retired in-Lean `OwnersLog` (`RxDBVerifySpecification.OwnersLog`, retired 2026-12-18):** Originally contained `owners-1` (`project rxdb-verify`, `principal richard`) plus 9 verbatim owner answers (`confirm-*-1`, 2026-12-15, `"proceed per your recommendations. and yes i confirm."`): 7 restatement confirmations and 2 fork confirmations (`accepts_lowercase_t_separator` and `rejects_bare_root_slash`). Because `lean-intent` embeds the Lean compiler version and commit hash inside rendered `OwnersLog` statements, `OwnersLog.lean` was retired on `2026-12-18` (owner-approved Option 1 for `#187`) into Git history and this document, setting `Explanation.restatement := .unconfirmed` (and non-fork `Settled.derived` -> `Settled.unsettled` per `LeanIntent.Settled` typing) while keeping both owner-confirmed fork answers enforced in `Deliverable.answers` + `Deliverable.keeps` and running `lean-intent check --parent .. --exclude-module ... --strict --no-awaiting` (`confirmation=skipped`, `implemented=7`, `required_theorems=123`, `executed=7`, `0` findings).
 
 ---
 
@@ -23,6 +23,7 @@
 - **Adopted owner decisions (2026-12-15):**
   1. Replace the Python TLC trace validator with a pure stdlib Lean 4 CLI (`tools/rxdb-verify/`, `rxdb-verify tla-trace`), delete `scripts/validate_tla_traces.py` and `scripts/test_validate_tla_traces.py`, wire inline real TLC trace validation (`RXDB_REQUIRE_TLC_TRACE_VALIDATION=1` + Java 17 + SHA-256-verified `tla2tools-v1.7.4.jar`) into `build-and-test-pr` and Lean 4 checks into `verify-tla` and `.no-mistakes.yaml`, close `#144` with zero new Python, and track porting remaining Python guards in a follow-up issue.
   2. Pin `leanprover/lean4:v4.36.0` and enforce the full 4-tool verification/validation stack: `regula` (`v0.19.1`, `standard-logical`), `lean-intent` (`v0.8.0`, isolated `specification/` with `OwnersLog` + `--require-confirmation`), `lean-no-comments` (`v0.6.0`, locked at `0` comments), and a `hard-to-vary` (`v0.3.0`) `FORMAL_PROOF` TCB audit before shipping.
+- **Adopted owner decision (2026-12-18, [Ziptility/RxDBDotNet#187](https://github.com/Ziptility/RxDBDotNet/issues/187) Option 1):** Upgrade `tools/rxdb-verify/` and `tools/rxdb-verify/specification/` to `leanprover/lean4:v4.37.1` (`6be762c4573d467cf3159beda61a8e74cc269a36`), `regula v0.20.1`, `lean-intent v0.9.0`, and `lean-no-comments v0.7.1`; retire `RxDBVerifySpecification/OwnersLog.lean` cleanly into Git history and this file (preserving all `2026-12-15` owner confirmations verbatim), set `Explanation.restatement := .unconfirmed`, and drop `--require-confirmation` from CI and documentation while keeping 100% of formal `lean-intent` adequacy, blind-comparison, refinement, kept-fork, and compiled-IR execution checks intact.
 - **Provenance disclosure (prior published code):** Part 1 of `#144` ([PR #183](https://github.com/Ziptility/RxDBDotNet/pull/183), commit `b383ad06ec402c07ffb9ae44923c9d8a4a32e1a7`, merged 2026-12-15) published `scripts/validate_tla_traces.py` and `formal/replication-protocol/TraceValidation.tla` on public `main`. Because the seven pure core deliverables specify the exact pure mathematical sub-contracts replacing `scripts/validate_tla_traces.py` while keeping `TraceValidation.tla` and `TlaTraceRecorder.cs` wire-compatible, the system contract inherits the existing NDJSON/TLA+ wire format from `b383ad0`.
 
 ---
@@ -48,7 +49,7 @@
 
 ## Step 2 Adequacy Summary (All 7 Deliverables)
 
-All obligations are proved in `RxDBVerifySpecification.Adequacy`, registered in `RxDBVerifySpecification.Required`, verified with zero `sorry` and standard Lean axioms only, and checked by `regula v0.19.1` (`standard-logical`, 10 modules, 1,200 constants, `pass`) and `lean-intent check` (`CodeAudit`, `Implementation`, `Required`, `Axioms`: 0 findings):
+All obligations are proved in `RxDBVerifySpecification.Adequacy`, registered in `RxDBVerifySpecification.Required`, verified with zero `sorry` and standard Lean axioms only, and checked by `regula` (`standard-logical`, `pass`) and `lean-intent check` (`CodeAudit`, `Implementation`, `Required`, `Axioms`: 0 findings; see [External-Tool Measurements](#external-tool-measurements-revision-fbf4766) below):
 
 | Deliverable | `O2` | `O2Run` | `O3` | `O4` | `O5` | `Verdicts` (`metBy = []`) | `OPair` + `WitnessVerdicts` | Refusal / Healthy / Attack Proofs |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -119,19 +120,34 @@ Measured on Apple Silicon macOS with `Lean 4.36.0` (`611c117bfaf7b7ae1cfcf246ce6
 - `lake exe lean-intent/lean-intent check --parent .. --exclude-module ... --strict --no-awaiting --require-confirmation`: **PASS** (`modules=11 deliverables=7 confirmed_answers=9 implemented=7 awaiting=0 required_theorems=123 code_audited=1533 executed=7 axiom_checked=1533`).
 - `no-comments check --base-ref origin/main --bootstrap` + `no-comments inventory`: **PASS** (`25 file(s) checked, 0 comment(s), 0 line(s)`).
 
+**Lean `v4.37.1` upgrade & `OwnersLog.lean` retirement measurements (2026-12-18, `Lean 4.37.1` `6be762c4573d467cf3159beda61a8e74cc269a36`, `regula v0.20.1`, `lean-intent v0.9.0`, `no-comments v0.7.1`, `linter.unusedVariables.analyzeTactics = true`, `TlcRunner.lean` simplified for Lean `#16418`):**
+- `lake build --wfail && lake build --wfail rxdb-verify && env -u REGULA_FULL lake lint` (`tools/rxdb-verify`): **PASS** (`33`/`44` jobs; `regula`: `14 claimed modules and 878 constants`, `pass`).
+- `lake build --wfail && env -u REGULA_FULL lake lint` (`tools/rxdb-verify/specification`): **PASS** (`91` jobs; `regula`: `10 claimed modules and 1,673 constants`, `pass`).
+- `lake exe lean-intent/lean-intent check --parent .. --exclude-module ... --strict --no-awaiting`: **PASS** (`modules=10 deliverables=7 confirmation=skipped implemented=7 awaiting=0 required_theorems=123 code_audited=1673 executed=7 axiom_checked=1673`).
+- `no-comments check --base-ref origin/main --bootstrap` + `no-comments inventory`: **PASS** (`24 file(s) checked, 0 comment(s), 0 line(s)`).
+
 ---
 
 ## Remaining Assumptions & Trust Boundaries
 
 1. **Plain-word glosses (`Deliverables.lean`) and this narrative:** Trusted, not proved; the rendered Lean terms beside each gloss are what Lean's kernel checks.
-2. **Thin IO shell (`RxDBVerifyCLI`) outside `RxDBVerifyCore`:** Audited as total, safe, panic-free, and comment-free under `regula standard-logical` (`885` constants) and `no-comments`, with explicit TCB boundaries (including the POSIX `lstat`/`fopen`/`lstat` TOCTOU nuance, pure `RxDBVerifyCLI.Json` and `RxDBVerifyCLI.Sha256`, and JVM/TLC `v1.7.4`) documented and active-probed in [tcb-audit.md](tcb-audit.md) and regression-tested per guard in `tests/RxDBDotNet.Tests/TraceValidation/RxdbVerifyCliBoundaryTests.cs`.
-3. **`no-comments --bootstrap` transition:** Until `tools/rxdb-verify/comment-ratchet.json` lands on `origin/main`, CI runs `no-comments check --base-ref origin/main --bootstrap` alongside `no-comments inventory` (`0 comment(s), 0 line(s)`), transitioning automatically to `origin/main` ratchet enforcement once merged.
+2. **Thin IO shell (`RxDBVerifyCLI`) outside `RxDBVerifyCore`:** Audited as total, safe, panic-free, and comment-free under `regula standard-logical` (`878` constants) and `no-comments`, with explicit TCB boundaries (including the POSIX `lstat`/`fopen`/`lstat` TOCTOU nuance, pure `RxDBVerifyCLI.Json` and `RxDBVerifyCLI.Sha256`, and JVM/TLC `v1.7.4`) documented and active-probed in [tcb-audit.md](tcb-audit.md) and regression-tested per guard in `tests/RxDBDotNet.Tests/TraceValidation/RxdbVerifyCliBoundaryTests.cs`.
+3. **`no-comments` ratchet & pin enforcement:** `tools/rxdb-verify/comment-ratchet.json` (`[]`) is tracked on `origin/main` and verified in CI using the SHA-256-pinned `no-comments` binary declared in `tools/rxdb-verify/no-comments.pin` (`v0.7.1`, `0 comment(s), 0 line(s)` across all `24` `.lean` files).
 
 ---
 
-## Recorded Owner Confirmation & Fork Decisions (2026-12-15)
+## Recorded Owner Confirmation & Fork Decisions (2026-12-15, Preserved Verbatim from Retired `OwnersLog.lean`)
 
+- **Owners declaration (`owners-1`, `2026-12-15`):** `project rxdb-verify`, `principal richard`, verbatim source text: `"Initial owners declaration for Ziptility/RxDBDotNet rxdb-verify formal specification."`
 - **Owner (`richard`), verbatim words (2026-12-15):** `"proceed per your recommendations. and yes i confirm."`
-- **Restatement confirmation:** Confirmed across all 7 deliverables (`confirm-iso8601-restatement-1`, `confirm-clipath-restatement-1`, `confirm-tlaident-restatement-1`, `confirm-ordinal-restatement-1`, `confirm-tick-restatement-1`, `confirm-assumed-restatement-1`, `confirm-tlcoutcome-restatement-1`); all 10 non-fork consequences settled as `.derived` under `Restatement.confirmed (.of "richard")`.
-- **Fork 1 (`iso8601Record`, `accepts_lowercase_t_separator`):** Confirmed keeping RFC 3339 case-insensitive `'T'`/`'t'` separator (`confirm-iso8601-lower-t-1`, kept in `iso8601Deliverable.answers`).
-- **Fork 2 (`cliPathRecord`, `rejects_bare_root_slash`):** Confirmed keeping bare `"/"` rejected fail-closed even when `allowTrailing = true` (`confirm-clipath-root-slash-1`, kept in `cliPathDeliverable.answers`).
+- **Restatement confirmations (`2026-12-15`, `by richard`, `as owner`, `verdict confirmed`, verbatim words `"proceed per your recommendations. and yes i confirm."`):**
+  1. `confirm-iso8601-restatement-1` — `RxDBVerifySpecification.Records.iso8601Record` (`the record's plain restatement`)
+  2. `confirm-clipath-restatement-1` — `RxDBVerifySpecification.Records.cliPathRecord` (`the record's plain restatement`)
+  3. `confirm-tlaident-restatement-1` — `RxDBVerifySpecification.Records.tlaIdentRecord` (`the record's plain restatement`)
+  4. `confirm-ordinal-restatement-1` — `RxDBVerifySpecification.Records.ordinalCompressRecord` (`the record's plain restatement`)
+  5. `confirm-tick-restatement-1` — `RxDBVerifySpecification.Records.tickCompressRecord` (`the record's plain restatement`)
+  6. `confirm-assumed-restatement-1` — `RxDBVerifySpecification.Records.assumedVersionRecord` (`the record's plain restatement`)
+  7. `confirm-tlcoutcome-restatement-1` — `RxDBVerifySpecification.Records.tlcOutcomeRecord` (`the record's plain restatement`)
+  - Originally accompanied by 10 non-fork consequences settled as `.derived` under `Restatement.confirmed (.of "richard")`; updated to `Restatement.unconfirmed` and `Settled.unsettled` on `2026-12-18` upon retiring `OwnersLog.lean` without altering any record predicate or consequence theorem.
+- **Fork 1 (`iso8601Record`, `accepts_lowercase_t_separator`):** Confirmed keeping RFC 3339 case-insensitive `'T'`/`'t'` separator (`confirm-iso8601-lower-t-1`, `2026-12-15`, `by richard`, `as owner`, `verdict confirmed`, verbatim words `"proceed per your recommendations. and yes i confirm."`, kept in `iso8601Deliverable.answers` and enforced by `iso8601Deliverable.keeps`).
+- **Fork 2 (`cliPathRecord`, `rejects_bare_root_slash`):** Confirmed keeping bare `"/"` rejected fail-closed even when `allowTrailing = true` (`confirm-clipath-root-slash-1`, `2026-12-15`, `by richard`, `as owner`, `verdict confirmed`, verbatim words `"proceed per your recommendations. and yes i confirm."`, kept in `cliPathDeliverable.answers` and enforced by `cliPathDeliverable.keeps`).

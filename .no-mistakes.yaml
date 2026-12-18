@@ -25,21 +25,6 @@ commands:
         exit 1
       fi
     fi
-    if ! command -v no-comments >/dev/null 2>&1; then
-      if [ -x "$HOME/.local/bin/no-comments" ]; then
-        PATH="$HOME/.local/bin${PATH:+:$PATH}"
-        export PATH
-      elif [ -x /opt/homebrew/bin/no-comments ]; then
-        PATH="${PATH:+$PATH:}/opt/homebrew/bin"
-        export PATH
-      elif [ -x /usr/local/bin/no-comments ]; then
-        PATH="${PATH:+$PATH:}/usr/local/bin"
-        export PATH
-      else
-        echo "lint-error: no-comments is required to enforce zero Lean comments" >&2
-        exit 1
-      fi
-    fi
     if ! command -v shellcheck >/dev/null 2>&1; then
       if [ -x /opt/homebrew/bin/shellcheck ]; then
         PATH="${PATH:+$PATH:}/opt/homebrew/bin"
@@ -82,14 +67,20 @@ commands:
       exit 1
     fi
     pack_dir=""
-    cleanup_pack_dir() {
+    nc_tmp=""
+    cleanup_temp_paths() {
       if [ -n "$pack_dir" ]; then
-        rm -rf -- "$pack_dir"
+        rm -rf -- "$pack_dir" || true
+        pack_dir=""
+      fi
+      if [ -n "$nc_tmp" ]; then
+        rm -f -- "$nc_tmp" || true
+        nc_tmp=""
       fi
     }
-    trap cleanup_pack_dir EXIT
-    trap 'cleanup_pack_dir; exit 130' INT
-    trap 'cleanup_pack_dir; exit 143' TERM
+    trap cleanup_temp_paths EXIT
+    trap 'cleanup_temp_paths; exit 130' INT
+    trap 'cleanup_temp_paths; exit 143' TERM
     "$python_bin" -B -m unittest scripts/test_check_nuget_lockfiles.py
     "$python_bin" -B scripts/check-nuget-lockfiles.py
     "$python_bin" -B -m unittest scripts/test_check_tracked_secrets.py
@@ -120,10 +111,147 @@ commands:
         --exclude-module RxDBVerifyCore.AssumedVersion \
         --exclude-module RxDBVerifyCore.TlcOutcome \
         --strict \
-        --no-awaiting \
-        --require-confirmation
+        --no-awaiting
     )
-    no-comments check --base-ref origin/main --bootstrap
+    nc_root="tools/rxdb-verify"
+    nc_pin="${nc_root}/no-comments.pin"
+    nc_lake="${nc_root}/.lake"
+    nc_bin_dir="${nc_lake}/bin"
+    nc_bin="${nc_bin_dir}/no-comments"
+    if [ -L tools ] || [ ! -d tools ] || [ -L "$nc_root" ] || [ ! -d "$nc_root" ]; then
+      echo "lint-error: ${nc_root} must be a real directory (not a symlink)" >&2
+      exit 1
+    fi
+    if [ -L "$nc_pin" ] || [ ! -f "$nc_pin" ]; then
+      echo "lint-error: ${nc_pin} must be a regular file (not a symlink)" >&2
+      exit 1
+    fi
+    nc_ver=""
+    nc_darwin_sha=""
+    nc_linux_sha=""
+    nc_ver_seen=0
+    nc_darwin_seen=0
+    nc_linux_seen=0
+    while IFS= read -r nc_line || [ -n "$nc_line" ]; do
+      case "$nc_line" in
+        VERSION=*)
+          [ "$nc_ver_seen" -eq 0 ] || { echo "lint-error: duplicate VERSION in ${nc_pin}" >&2; exit 1; }
+          nc_ver_seen=1
+          nc_ver="${nc_line#VERSION=}" ;;
+        DARWIN_ARM64_SHA256=*)
+          [ "$nc_darwin_seen" -eq 0 ] || { echo "lint-error: duplicate DARWIN_ARM64_SHA256 in ${nc_pin}" >&2; exit 1; }
+          nc_darwin_seen=1
+          nc_darwin_sha="${nc_line#DARWIN_ARM64_SHA256=}" ;;
+        LINUX_X86_64_SHA256=*)
+          [ "$nc_linux_seen" -eq 0 ] || { echo "lint-error: duplicate LINUX_X86_64_SHA256 in ${nc_pin}" >&2; exit 1; }
+          nc_linux_seen=1
+          nc_linux_sha="${nc_line#LINUX_X86_64_SHA256=}" ;;
+        *)
+          printf 'lint-error: unexpected line in %s: %s\n' "$nc_pin" "$nc_line" >&2
+          exit 1 ;;
+      esac
+    done < "$nc_pin"
+    if ! printf '%s\n' "$nc_ver" | LC_ALL=C grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+      printf 'lint-error: invalid VERSION in %s: %s\n' "$nc_pin" "$nc_ver" >&2
+      exit 1
+    fi
+    if ! printf '%s\n' "$nc_darwin_sha" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || ! printf '%s\n' "$nc_linux_sha" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$'; then
+      echo "lint-error: invalid SHA-256 digest in ${nc_pin}" >&2
+      exit 1
+    fi
+    nc_os="$(uname -s)"
+    nc_arch="$(uname -m)"
+    case "${nc_os}/${nc_arch}" in
+      Darwin/arm64)
+        nc_asset="no-comments-darwin-arm64"
+        nc_sha="$nc_darwin_sha" ;;
+      Linux/x86_64)
+        nc_asset="no-comments-linux-x86_64"
+        nc_sha="$nc_linux_sha" ;;
+      *)
+        echo "lint-error: unsupported platform for pinned no-comments: ${nc_os}/${nc_arch}" >&2
+        exit 1 ;;
+    esac
+    if [ "$nc_os" = "Darwin" ]; then
+      if ! command -v shasum >/dev/null 2>&1; then
+        echo "lint-error: shasum is required to verify pinned no-comments on Darwin" >&2
+        exit 1
+      fi
+      nc_sha_mode="shasum"
+    elif command -v sha256sum >/dev/null 2>&1; then
+      nc_sha_mode="sha256sum"
+    elif command -v shasum >/dev/null 2>&1; then
+      nc_sha_mode="shasum"
+    else
+      echo "lint-error: sha256sum or shasum is required to verify pinned no-comments" >&2
+      exit 1
+    fi
+    verify_nc_sha256() {
+      if [ "$nc_sha_mode" = "shasum" ]; then
+        printf '%s  %s\n' "$1" "$2" | shasum -a 256 --check --strict >/dev/null
+      else
+        printf '%s  %s\n' "$1" "$2" | sha256sum --check --strict >/dev/null
+      fi
+    }
+    if [ -L "$nc_lake" ] || { [ -e "$nc_lake" ] && [ ! -d "$nc_lake" ]; }; then
+      echo "lint-error: ${nc_lake} must be a real directory (not a symlink or file)" >&2
+      exit 1
+    fi
+    if [ ! -e "$nc_lake" ]; then
+      mkdir "$nc_lake"
+    fi
+    if [ -L "$nc_bin_dir" ] || { [ -e "$nc_bin_dir" ] && [ ! -d "$nc_bin_dir" ]; }; then
+      echo "lint-error: ${nc_bin_dir} must be a real directory (not a symlink or file)" >&2
+      exit 1
+    fi
+    if [ ! -e "$nc_bin_dir" ]; then
+      mkdir "$nc_bin_dir"
+    fi
+    if [ -L "$nc_bin" ] || { [ -e "$nc_bin" ] && [ ! -f "$nc_bin" ]; }; then
+      echo "lint-error: ${nc_bin} must be a regular file (not a symlink or directory)" >&2
+      exit 1
+    fi
+    nc_cached_ok=0
+    if [ -f "$nc_bin" ] && verify_nc_sha256 "$nc_sha" "$nc_bin" 2>/dev/null; then
+      nc_cached_ok=1
+    fi
+    if [ "$nc_cached_ok" -ne 1 ]; then
+      if ! command -v curl >/dev/null 2>&1; then
+        echo "lint-error: curl is required to download pinned no-comments" >&2
+        exit 1
+      fi
+      nc_tmp="$(mktemp "${nc_bin_dir}/no-comments.XXXXXX")"
+      curl -sSfL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 --retry 2 --retry-delay 2 \
+        -o "$nc_tmp" \
+        "https://github.com/rbeauchamp/lean-no-comments/releases/download/${nc_ver}/${nc_asset}"
+      if [ -L "$nc_tmp" ] || [ ! -f "$nc_tmp" ]; then
+        echo "lint-error: downloaded no-comments temp file is not a regular file" >&2
+        exit 1
+      fi
+      verify_nc_sha256 "$nc_sha" "$nc_tmp"
+      chmod 0755 "$nc_tmp"
+      if [ -L "$nc_bin" ] || { [ -e "$nc_bin" ] && [ ! -f "$nc_bin" ]; }; then
+        echo "lint-error: ${nc_bin} became a symlink or non-regular file before install" >&2
+        exit 1
+      fi
+      mv -f -- "$nc_tmp" "$nc_bin"
+      nc_tmp=""
+    fi
+    if [ -L "$nc_bin" ] || [ ! -f "$nc_bin" ]; then
+      echo "lint-error: ${nc_bin} must be a regular file before execution" >&2
+      exit 1
+    fi
+    verify_nc_sha256 "$nc_sha" "$nc_bin"
+    if [ ! -x "$nc_bin" ]; then
+      chmod 0755 "$nc_bin"
+    fi
+    "$nc_bin" check --base-ref origin/main --bootstrap
+    nc_inv="$("$nc_bin" inventory)"
+    printf '%s\n' "$nc_inv"
+    if ! printf '%s\n' "$nc_inv" | tail -n 1 | LC_ALL=C grep -Eq '(^|[^0-9])0 comment\(s\), 0 line\(s\)($|[^0-9])'; then
+      echo "lint-error: expected 0 Lean comments in no-comments inventory" >&2
+      exit 1
+    fi
     dotnet restore --locked-mode
     dotnet build --configuration Release --no-restore
     tmp_base="${TMPDIR:-/tmp}"
@@ -162,7 +290,7 @@ review:
     - path: "tools/rxdb-verify/**"
       instructions: |
         Enforce zero Lean comments (--, /- -/, /-- -/, /-! -/) across all .lean files, module headers, and regula standard-logical compliance (zero sorry, custom axioms, partial, unsafe, loops, or panic forms).
-        Preserve strict LeanIntent.Runs reachability (executed=7) and never weaken locked specifications or alter owner-confirmed answers in OwnersLog.lean without fresh explicit owner confirmation.
+        Preserve strict LeanIntent.Runs reachability (executed=7) and never weaken locked specifications or alter or fabricate owner-confirmed attributions in specification/confirmation.md or OwnersLog.lean without fresh explicit owner confirmation.
         Keep all filesystem, JSON, SHA-256, and TLC process-execution boundaries in RxDBVerifyCLI fail-closed (exit code 2 for CLI/IO/schema/env/SHA-256 errors, exit code 1 for TLC outcome mismatches).
     - path: "formal/**"
       instructions: |

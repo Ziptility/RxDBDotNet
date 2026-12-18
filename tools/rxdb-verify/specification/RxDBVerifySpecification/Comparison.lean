@@ -533,7 +533,6 @@ private theorem blindIso_ms_div (ts : BlindIso8601.IsoTimestamp)
       rw [hf] at hms
       unfold BlindIso8601.MillisecondAligned at hms
       dsimp only [BlindIso8601.fracTicks]
-      have hge : 4 ≤ 7 - ds.length := by omega
       have hpow : 10 ^ (7 - ds.length) = 10 ^ (7 - ds.length - 4) * 10000 := by
         rw [show 10000 = 10 ^ 4 by decide, ← Nat.pow_add, show 7 - ds.length - 4 + 4 = 7 - ds.length by omega]
       rw [hpow, ← Nat.mul_assoc]
@@ -1134,7 +1133,7 @@ private theorem reverse_find?_eq_some_iff {α : Type} (p : α → Bool) :
           have hx := Option.some.inj heq
           subst hx
           exact ⟨[], tl, rfl, hhd, fun _ h => nomatch h⟩
-        · rintro ⟨a, b, heq, hpx, hfa⟩
+        · rintro ⟨a, b, heq, _, hfa⟩
           cases a with
           | nil =>
             simp only [List.nil_append, List.cons.injEq] at heq

@@ -89,7 +89,7 @@ theorem assumedVersion_meets_no_subms :
         rulesOut := "Returning some t when no valid CalendarInstant formats to s with ticks t, or returning none when one exists."
         allows := "Exact bidirectional match between s, CalendarInstant.format, and CalendarInstant.utcTicks."
         freedom := "Uniquely determines res for every s (iso8601Spec_unique)." } ]
-  restatement := .confirmed (.of "richard")
+  restatement := .unconfirmed
   consequences :=
     [ { consequence :=
           { name := "accepts_lowercase_t_separator"
@@ -112,7 +112,7 @@ theorem assumedVersion_meets_no_subms :
             rulesOut := "Refusing any valid in-range ISO-8601 timestamp."
             allows := "Returning exact UTC ticks for every healthy timestamp."
             freedom := "Exact ticks fixed by Iso8601Spec." }
-        settled := .derived }
+        settled := .unsettled }
     , { consequence :=
           { name := "refusal_only_on_unhealthy_input"
             kind := .entailment
@@ -123,7 +123,7 @@ theorem assumedVersion_meets_no_subms :
             rulesOut := "Extra refusals on valid timestamps or always-refuse subjects."
             allows := "Refusal strictly on malformed or out-of-range inputs."
             freedom := "Unhealthy inputs always return none." }
-        settled := .derived }
+        settled := .unsettled }
     ]
 
 @[expose] def iso8601Deliverable : Deliverable (String → Option Nat) where
@@ -159,7 +159,7 @@ theorem assumedVersion_meets_no_subms :
         rulesOut := "Disagreement with HealthyCliPath on any input pair."
         allows := "Exact boolean decision of HealthyCliPath."
         freedom := "Uniquely determines ok for every (allowTrailing, s)." } ]
-  restatement := .confirmed (.of "richard")
+  restatement := .unconfirmed
   consequences :=
     [ { consequence :=
           { name := "rejects_bare_root_slash"
@@ -182,7 +182,7 @@ theorem assumedVersion_meets_no_subms :
             rulesOut := "Extra refusals on canonical healthy paths or always-false validators."
             allows := "Refusal strictly on non-canonical or unsafe path inputs."
             freedom := "Unhealthy paths always return false." }
-        settled := .derived }
+        settled := .unsettled }
     ]
 
 @[expose] def cliPathDeliverable : Deliverable (Bool → String → Bool) where
@@ -218,7 +218,7 @@ theorem assumedVersion_meets_no_subms :
         rulesOut := "Disagreement with HealthyTlaIdent on any input pair."
         allows := "Exact boolean decision of HealthyTlaIdent."
         freedom := "Uniquely determines ok for every (allowEmpty, s)." } ]
-  restatement := .confirmed (.of "richard")
+  restatement := .unconfirmed
   consequences :=
     [ { consequence :=
           { name := "accepted_strings_free_of_tla_splice_hazards"
@@ -232,7 +232,7 @@ theorem assumedVersion_meets_no_subms :
             rulesOut := "TLA+ string-literal splice injection via emitted TraceData.tla string constants."
             allows := "Direct quoting of validated strings inside generated TLA+ records."
             freedom := "Closed safe ASCII alphabet guarantees zero TLA+ literal escape hazards." }
-        settled := .derived }
+        settled := .unsettled }
     , { consequence :=
           { name := "refusal_only_on_unhealthy_ident"
             kind := .entailment
@@ -243,7 +243,7 @@ theorem assumedVersion_meets_no_subms :
             rulesOut := "Extra refusals on safe identifiers or always-false validators."
             allows := "Refusal strictly on empty (when disallowed), oversized, or unsafe strings."
             freedom := "Unhealthy identifiers always return false." }
-        settled := .derived }
+        settled := .unsettled }
     ]
 
 @[expose] def tlaIdentDeliverable : Deliverable (Bool → String → Bool) where
@@ -287,7 +287,7 @@ theorem assumedVersion_meets_no_subms :
         allows := "Contiguous 1-based ordinal numbering."
         freedom := "Fixes the ordinal column once key order is fixed." }
     ]
-  restatement := .confirmed (.of "richard")
+  restatement := .unconfirmed
   consequences :=
     [ { consequence :=
           { name := "preserves_strict_string_order"
@@ -300,7 +300,7 @@ theorem assumedVersion_meets_no_subms :
             rulesOut := "Ordinal assignments that invert or collapse tie-break document ID ordering."
             allows := "Using compressed integer IDs directly in TLA+ checkpoint tie-breaking."
             freedom := "Unique order-preserving 1-based compression." }
-        settled := .derived }
+        settled := .unsettled }
     ]
 
 @[expose] def ordinalCompressDeliverable : Deliverable (List String → List (String × Nat)) where
@@ -344,7 +344,7 @@ theorem assumedVersion_meets_no_subms :
         allows := "Contiguous 1-based ordinal numbering."
         freedom := "Fixes the ordinal column once tick order is fixed." }
     ]
-  restatement := .confirmed (.of "richard")
+  restatement := .unconfirmed
   consequences :=
     [ { consequence :=
           { name := "preserves_strict_tick_order"
@@ -357,7 +357,7 @@ theorem assumedVersion_meets_no_subms :
             rulesOut := "Ordinal assignments that invert or collapse UTC timestamp ordering."
             allows := "Using compressed integer timestamps directly in TLA+ checkpoint monotonicity checks."
             freedom := "Unique order-preserving 1-based compression." }
-        settled := .derived }
+        settled := .unsettled }
     ]
 
 @[expose] def tickCompressDeliverable : Deliverable (List Nat → List (Nat × Nat)) where
@@ -383,7 +383,7 @@ theorem assumedVersion_meets_no_subms :
         rulesOut := "Any deviation from exact-first, ms-aligned-only fallback, or mismatchVer sentinel."
         allows := "Exact deterministic version attribution for push conflict checks."
         freedom := "Uniquely determines out for every input tuple (assumedVersionSpec_unique)." } ]
-  restatement := .confirmed (.of "richard")
+  restatement := .unconfirmed
   consequences :=
     [ { consequence :=
           { name := "exact_match_takes_priority_over_ms_fallback"
@@ -398,7 +398,7 @@ theorem assumedVersion_meets_no_subms :
             rulesOut := "Millisecond-bucket fallback shadowing an exact 7-digit tick match."
             allows := "Deterministic exact-tick version lookup."
             freedom := "Uniquely fixed to e.2.2.2." }
-        settled := .derived }
+        settled := .unsettled }
     , { consequence :=
           { name := "subms_ticks_never_use_ms_fallback"
             kind := .entailment
@@ -413,7 +413,7 @@ theorem assumedVersion_meets_no_subms :
             rulesOut := "Sub-millisecond assumed timestamps colliding with another version in the same millisecond bucket."
             allows := "Millisecond fallback strictly for millisecond-aligned (JS Date / 3-digit) assumed timestamps."
             freedom := "Uniquely fixed to mismatchVer m." }
-        settled := .derived }
+        settled := .unsettled }
     ]
 
 @[expose] def assumedVersionDeliverable :
@@ -440,7 +440,7 @@ theorem assumedVersion_meets_no_subms :
         rulesOut := "Disagreement with HealthyTlcOutcome on any input triple."
         allows := "Exact pass/fail evaluation for both positive and negative TLC traces."
         freedom := "Uniquely determines ok for every input triple." } ]
-  restatement := .confirmed (.of "richard")
+  restatement := .unconfirmed
   consequences :=
     [ { consequence :=
           { name := "refusal_only_on_unhealthy_tlc_outcome"
@@ -452,7 +452,7 @@ theorem assumedVersion_meets_no_subms :
             rulesOut := "Extra refusals on matching TLC runs or always-false evaluators."
             allows := "Refusal strictly on mismatched exit code, missing sentinel, or unknown failure expectation."
             freedom := "Unhealthy outcomes always return false." }
-        settled := .derived }
+        settled := .unsettled }
     ]
 
 @[expose] def tlcOutcomeDeliverable : Deliverable (Option String → Int → String → Bool) where

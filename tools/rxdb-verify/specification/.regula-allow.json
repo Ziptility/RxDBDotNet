@@ -4,12 +4,6 @@
     {
       "rule": "RG3010",
       "module": "RxDBVerifySpecification",
-      "imported": "RxDBVerifySpecification.OwnersLog",
-      "reason": "Intentional Lake library root re-export hub for RxDBVerifySpecification."
-    },
-    {
-      "rule": "RG3010",
-      "module": "RxDBVerifySpecification",
       "imported": "RxDBVerifySpecification.Required",
       "reason": "Intentional Lake library root re-export hub for RxDBVerifySpecification."
     },

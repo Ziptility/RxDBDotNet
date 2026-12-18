@@ -6,12 +6,12 @@ lintDriverArgs = ["standard-logical"]
 [[require]]
 name = "lean-intent"
 git = "https://github.com/rbeauchamp/lean-intent"
-rev = "v0.8.0"
+rev = "v0.9.0"
 
 [[require]]
 name = "regula"
 git = "https://github.com/rbeauchamp/regula"
-rev = "v0.19.1"
+rev = "v0.20.1"
 
 [[require]]
 name = "rxdb-verify"
@@ -26,6 +26,7 @@ linter.omit = true
 linter.extra.dupNamespace = true
 linter.extra.unnecessarySeqFocus = true
 linter.extra.unreachableTactic = true
+linter.unusedVariables.analyzeTactics = true
 
 [[lean_lib]]
 name = "RxDBVerifySpecification"

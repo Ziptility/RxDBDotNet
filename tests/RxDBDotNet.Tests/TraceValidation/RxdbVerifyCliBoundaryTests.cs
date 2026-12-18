@@ -590,6 +590,56 @@ public sealed class RxdbVerifyCliBoundaryTests
         result.StdErr.Should().Contain("trace-validation-error: java (JDK 17+) is required on PATH");
     }
 
+    [Theory]
+    [InlineData(126, "permission denied by wrapper")]
+    [InlineData(127, "java binary not found by wrapper")]
+    [InlineData(127, "")]
+    public async Task TlcRunner_ShouldRejectJavaWrapperExit126Or127WithExit2(int wrapperExitCode, string stderrLine)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var tlaJar = RequireOrSkipTlaJar(requireJava: false);
+        if (tlaJar is null)
+        {
+            return;
+        }
+
+        using var workspace = new TempWorkspace();
+        var fakeBinDir = Path.Combine(workspace.RootPath, "fake-wrapper-bin");
+        Directory.CreateDirectory(fakeBinDir);
+        var fakeJava = Path.Combine(fakeBinDir, "java");
+        var scriptBody = string.IsNullOrEmpty(stderrLine)
+            ? $"#!/bin/sh\nexit {wrapperExitCode.ToString(CultureInfo.InvariantCulture)}\n"
+            : $"#!/bin/sh\nprintf '%s\\n' '{stderrLine}' >&2\nexit {wrapperExitCode.ToString(CultureInfo.InvariantCulture)}\n";
+        await File.WriteAllTextAsync(fakeJava, scriptBody, Utf8NoBom);
+        File.SetUnixFileMode(
+            fakeJava,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+
+        var tracePath = await workspace.WriteTextFileAsync("valid.ndjson", ValidTraceNdjson);
+        var env = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["PATH"] = $"{fakeBinDir}:/usr/bin:/bin",
+        };
+
+        var result = await RunCliAsync(
+            ["tla-trace", "--spec-dir", GetRealSpecDir(), "--tla-jar", tlaJar, tracePath],
+            env);
+
+        result.ExitCode.Should().Be(2);
+        result.StdErr.Should().Contain("trace-validation-error: java (JDK 17+) is required on PATH");
+        result.StdErr.Should().Contain($"exit code {wrapperExitCode.ToString(CultureInfo.InvariantCulture)}");
+        if (!string.IsNullOrEmpty(stderrLine))
+        {
+            result.StdErr.Should().Contain(stderrLine);
+        }
+    }
+
     [Fact]
     public async Task TlcRunner_ShouldExit1OnUnexpectedInvariantViolation()
     {
